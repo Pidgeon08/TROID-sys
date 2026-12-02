@@ -1,7 +1,7 @@
 // The parts every dashboard is built from (CENRO, City Admin, barangay/NGO): the header with the
 // notification bell and a way to Reports, the KPI cards, and the charts. Each compares this month
-// so far with the same dates last month, and each chart can open the Reports page on that chart
-// (barangay and NGO accounts have no Reports page, so theirs open nothing).
+// so far with the same dates last month, and each chart can open the Reports page (the requests
+// report) on the same dates. Barangay and NGO accounts get the button to their own report.
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowUpRight, FileBarChart2 } from "lucide-react";
@@ -52,9 +52,9 @@ export function DashboardHeader({ title = "Dashboard", subtitle, currentUser, us
 
 /**
  * One KPI: its value this month so far, the change against the same dates last month, and what it
- * was then. `to` is where clicking it goes (a Reports chart, or a filtered list).
+ * was then. `to` is where clicking it goes (the requests report, or a filtered list).
  */
-export function KpiCard({ icon: Icon, tint, label, value, unit, previous, change, comparedLabel, to, hint }) {
+export function KpiCard({ icon: Icon, tint, label, value, unit, previous, change, comparedLabel, to, hint, lowerIsBetter = false }) {
   const navigate = useNavigate();
   const body = (
     <>
@@ -73,7 +73,7 @@ export function KpiCard({ icon: Icon, tint, label, value, unit, previous, change
       </div>
       {change !== undefined ? (
         <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-[11px]">
-          <Change change={change} />
+          <Change change={change} lowerIsBetter={lowerIsBetter} />
           <span className="font-medium text-slate-400">vs {formatMetric(previous)} {comparedLabel}</span>
         </p>
       ) : (
@@ -86,7 +86,7 @@ export function KpiCard({ icon: Icon, tint, label, value, unit, previous, change
     <button
       type="button"
       onClick={() => navigate(to)}
-      title={hint || "Open in Reports"}
+      title={hint || "See these requests in Reports"}
       className={`${DASHBOARD_CARD} group px-4 py-3.5 text-left transition-shadow hover:shadow-[0_6px_24px_rgba(0,0,0,0.07)]`}
     >
       {body}
@@ -107,8 +107,8 @@ const barLegend = (
   </>
 );
 
-/** Two bars per row, this month over last month's, scaled to the largest of all. */
-export function PairedBars({ rows, unit, empty }) {
+/** Two bars per row, this month over last month's, scaled to the largest of all. `lowerIsBetter` for trash. */
+export function PairedBars({ rows, unit, empty, lowerIsBetter = false }) {
   if (rows.length === 0) return <p className="py-6 text-center text-sm text-slate-400">{empty}</p>;
   const top = Math.max(1, ...rows.map((r) => Math.max(r.now, r.before)));
   return (
@@ -120,7 +120,7 @@ export function PairedBars({ rows, unit, empty }) {
             <span className="flex-1 truncate font-medium text-slate-700" title={r.name}>{r.name}</span>
             <span className="whitespace-nowrap font-semibold text-slate-900">{r.now.toLocaleString()} {unit}</span>
             <span className="whitespace-nowrap text-slate-400">vs {r.before.toLocaleString()}</span>
-            <span className="w-[62px] text-right"><Change change={r.change} /></span>
+            <span className="w-[62px] text-right"><Change change={r.change} lowerIsBetter={lowerIsBetter} /></span>
           </div>
           <div className="mt-1.5 space-y-1">
             <div className="h-1.5 rounded-full bg-slate-100">
@@ -153,7 +153,7 @@ function useHeight() {
 /**
  * This month against the same dates last month in one card, a tab per chart: bags and cleanups day
  * by day, trash by type, and bags by place (`placesLabel`: by barangay, or by collection area inside
- * one). `reportsLink(chart)`, when given, opens the shown chart in Reports. The chart fills the card.
+ * one). `reportsLink(chart)`, when given, opens the requests report on the same dates. The chart fills the card.
  */
 export function TrendsCard({ summary, placesLabel, reportsLink: linkTo, className = "" }) {
   const navigate = useNavigate();
@@ -167,7 +167,7 @@ export function TrendsCard({ summary, placesLabel, reportsLink: linkTo, classNam
       id: "bags",
       label: "Bags",
       legend: lineLegend,
-      total: <>{formatMetric(now.bags)} vs {formatMetric(before.bags)} bags <Change change={change.bags} className="ml-1" /></>,
+      total: <>{formatMetric(now.bags)} vs {formatMetric(before.bags)} bags <Change change={change.bags} lowerIsBetter className="ml-1" /></>,
       body: <TrendChart data={summary.trend} comparing height={chartHeight} emptyText="No bags collected this month or the same days last month." />,
     },
     {
@@ -185,6 +185,7 @@ export function TrendsCard({ summary, placesLabel, reportsLink: linkTo, classNam
         <PairedBars
           rows={summary.waste.map((w) => ({ name: w.name, now: w.value, before: w.previous || 0, change: w.change, color: w.color }))}
           unit="pcs"
+          lowerIsBetter
           empty="No trash reports filed this month or the same days last month."
         />
       ),
@@ -197,6 +198,7 @@ export function TrendsCard({ summary, placesLabel, reportsLink: linkTo, classNam
         <PairedBars
           rows={summary.groups.map((g) => ({ name: g.name, now: g.current, before: g.previous, change: g.change }))}
           unit="bags"
+          lowerIsBetter
           empty="No bags collected this month or the same days last month."
         />
       ),
@@ -213,7 +215,7 @@ export function TrendsCard({ summary, placesLabel, reportsLink: linkTo, classNam
           <p className="mt-0.5 text-[11px] text-slate-400">{period.label} vs {period.previous.label}</p>
         </div>
         {linkTo && (
-          <button type="button" onClick={() => navigate(linkTo(tab))} className={REPORT_BUTTON} title="Open this chart in Reports">
+          <button type="button" onClick={() => navigate(linkTo(tab))} className={REPORT_BUTTON} title="See this month's requests in Reports">
             Reports <ArrowUpRight size={13} />
           </button>
         )}

@@ -5,14 +5,13 @@ import 'leaflet/dist/leaflet.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useOutletContext, useSearchParams } from 'react-router-dom';
 import {
-  Calendar, ArrowRightLeft, Map as MapIcon, ListFilter, X, Target, Route, Layers, Bot, MapPin, Info, Flame, ArrowLeft, History,
+  Calendar, Map as MapIcon, Target, Route, Layers, Bot, MapPin, Info, Flame, ArrowLeft, History,
 } from 'lucide-react';
 import AreaHistoryOverlay, { AreaHistoryHeat } from '../../components/AreaHistoryOverlay';
 import { useAreaHistory } from '../../hooks/useAreaHistory';
 import { mapArea } from '../../utils/collectionAreaInfo';
 import HotspotsView from '../../components/HotspotsView';
 import { api } from '../../services/api';
-import { SearchBar } from '../../components/ui/SearchBar';
 import { useRealtime } from '../../hooks/useRealtime';
 import {
   areaCoverage, splitByArea, travelLines, trailStats, isMeasurableArea, formatArea, formatDistance, formatDuration,
@@ -25,6 +24,7 @@ import { barangayBounds } from '../../utils/barangayBoundaries';
 import { MAP_LAYERS, PATHING, LEGEND_CLASSES, PATH_COLORS, PATH_START, formatClock } from '../../constants/mapLayers';
 import { TROID_CLASSES } from '../../constants/trashReport';
 import { LIVE, useLiveVersion } from '../../hooks/useLiveUpdates';
+import { heatPoints as toHeatPoints, heatScaleText } from '../../utils/heat';
 
 // Default map view when there is nothing to show yet: San Fernando, La Union.
 const SAN_FERNANDO_CENTER = [16.6195, 120.314];
@@ -130,19 +130,6 @@ function Stat({ label, value, tone = 'text-slate-900' }) {
       <dt className="text-[11px] font-medium text-slate-500">{label}</dt>
       <dd className={`mt-0.5 text-sm font-semibold tabular-nums truncate ${tone}`}>{value}</dd>
     </div>
-  );
-}
-
-function CleanupTypeBadge({ type, className = '' }) {
-  const supported = type === 'troid_supported';
-  return (
-    <span
-      className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-        supported ? 'bg-blue-50 text-[#1b4de4]' : 'bg-slate-100 text-slate-500'
-      } ${className}`}
-    >
-      {supported ? 'TROID supported' : 'Unsupported'}
-    </span>
   );
 }
 
@@ -279,7 +266,7 @@ function CategoryPanel({ categories, total }) {
   );
 }
 
-function MapLegend({ type, area, showCoverage }) {
+function MapLegend({ type, area, showCoverage, scale }) {
   return (
     <div className="absolute left-3 bottom-3 z-[400] w-56 rounded-xl bg-white/95 border border-slate-200 shadow-sm px-3 py-2.5 text-[11px] text-slate-600">
       <div className="font-semibold text-slate-700">{type}</div>
@@ -303,6 +290,7 @@ function MapLegend({ type, area, showCoverage }) {
         <>
           <div className={`mt-1.5 h-1.5 rounded-full ${LEGEND_CLASSES[type] || LEGEND_CLASSES['Waste Density']}`} />
           <div className="mt-1 flex justify-between text-slate-400"><span>Low</span><span>High</span></div>
+          {heatScaleText(scale) && <div className="mt-1 text-slate-500">{heatScaleText(scale)}, at this zoom</div>}
         </>
       )}
       {area && (
@@ -342,6 +330,8 @@ function CoverageMap({
   // A barangay's own page starts on the whole barangay; CENRO's on wherever TROID found trash.
   const fitTo = focusArea || area;
   const bounds = fitTo?.points?.length ? fitTo.points : (barangay && barangayBounds(barangay)) || boundsOf(heatPoints);
+  // What red stands for at the map's scale, for the legend.
+  const [scale, setScale] = useState(null);
   return (
     <div className={`relative ${sizeClass} rounded-2xl overflow-hidden border border-slate-200 bg-slate-50`}>
       <MapContainer
@@ -356,7 +346,7 @@ function CoverageMap({
         <AreaOutlines areas={outlines} onSelect={onSelectArea} hint={areaHint} highlightId={focusArea?.id} />
         {layers || (
           <>
-            {heatType !== PATHING && <HeatmapLayer points={heatPoints} type={heatType} />}
+            {heatType !== PATHING && <HeatmapLayer points={heatPoints} type={heatType} onScale={setScale} />}
             <CoverageOverlay area={area} reports={reports} showCoverage={showCoverage} />
             {heatType === PATHING && <PathLayer reports={reports} />}
           </>
@@ -364,7 +354,7 @@ function CoverageMap({
         <ZoomControl position={overlay ? 'topright' : 'bottomright'} />
       </MapContainer>
       {overlay}
-      {!overlay && <MapLegend type={heatType} area={area} showCoverage={showCoverage} />}
+      {!overlay && <MapLegend type={heatType} area={area} showCoverage={showCoverage} scale={heatPoints.length ? scale : null} />}
       {!overlay && heatPoints.length === 0 && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[400] rounded-full bg-white/95 border border-slate-200 shadow-sm px-3 py-1.5 text-xs font-medium text-slate-600 flex items-center gap-1.5">
           <Info className="w-3.5 h-3.5 text-slate-400" />
@@ -382,7 +372,7 @@ function CoverageMap({
  */
 const HeatmapView = ({ barangay }) => {
   const scoped = barangay !== undefined;
-  // 'live' | 'hotspots' | 'comparison'; an area's monthly hotspots (?area=) open on Hotspots.
+  // 'live' | 'hotspots'; an area's monthly hotspots (?area=) open on Hotspots.
   const [activeView, setActiveView] = useState(() => (
     !scoped && new URLSearchParams(window.location.search).get('area') ? 'hotspots' : 'live'
   ));
@@ -404,15 +394,6 @@ const HeatmapView = ({ barangay }) => {
   const [showCoverage, setShowCoverage] = useState(true);
   const [boats, setBoats] = useState([]);
 
-  // Post-cleanup comparison: TROID-detected trash vs what was reported, per drive.
-  const [comparisonData, setComparisonData] = useState([]);
-  const [comparisonLoading, setComparisonLoading] = useState(true);
-  const [selectedRequestId, setSelectedRequestId] = useState(null);
-  const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
-  const [requestSearch, setRequestSearch] = useState('');
-  const [requestBarangayFilter, setRequestBarangayFilter] = useState('All');
-  const [requestStatusFilter, setRequestStatusFilter] = useState('All');
-
   // Live detection events from the Cloudflare Worker relay short-circuit the
   // 5s poll below; the poll stays as a fallback for when the Worker isn't reachable.
   useRealtime(
@@ -425,10 +406,6 @@ const HeatmapView = ({ barangay }) => {
   const live = useLiveVersion(LIVE.requests, LIVE.areas);
   useEffect(() => {
     let cancelled = false;
-    api.postCleanupComparison()
-      .then((data) => { if (!cancelled) setComparisonData(Array.isArray(data) ? data : []); })
-      .catch((err) => console.error('Failed to fetch post-cleanup comparison data:', err))
-      .finally(() => { if (!cancelled) setComparisonLoading(false); });
     // Only areas a TROID-supported cleanup was sent to: unsupported cleanups had no robot to compare.
     api.collectionAreas({ status: 'approved', troid_supported: true, barangay: barangay || undefined })
       .then((data) => { if (!cancelled) setAreas(Array.isArray(data) ? data : []); })
@@ -500,7 +477,7 @@ const HeatmapView = ({ barangay }) => {
   }, [selectedCategory, timeFilter, dateRange, realtimeNonce, barangay]);
 
   // ---- Live view ----
-  const heatPoints = useMemo(() => detections.map((p) => [p.latitude, p.longitude, p.weight ?? 0.5]), [detections]);
+  const heatPoints = useMemo(() => toHeatPoints(detections), [detections]);
   const liveCategories = useMemo(() => {
     const cats = {};
     detections.forEach((p) => Object.entries(p.categories || {}).forEach(([c, n]) => { cats[c] = (cats[c] || 0) + n; }));
@@ -527,49 +504,6 @@ const HeatmapView = ({ barangay }) => {
     const match = comparableById.get(area.id);
     if (match) setCompareAreaId(String(match.id));
   };
-
-  // ---- Comparison view ----
-  const selectedDrive = selectedRequestId ? comparisonData.find((d) => d.request_id === selectedRequestId) || null : null;
-  const comparisonScope = useMemo(() => (selectedDrive ? [selectedDrive] : comparisonData), [selectedDrive, comparisonData]);
-  const driveDetections = useMemo(
-    () => comparisonScope.flatMap((d) => (d.detections || []).map((e) => ({ ...e, boat: d.bot || d.request_id }))),
-    [comparisonScope]
-  );
-  const driveHeatPoints = useMemo(
-    () => driveDetections.map((e) => [e.latitude, e.longitude, Math.min((e.trash_count ?? 1) * 0.2, 1)]),
-    [driveDetections]
-  );
-  const driveArea = useMemo(
-    () => (selectedDrive?.collection_area ? { ...selectedDrive.collection_area, barangay: selectedDrive.barangay } : null),
-    [selectedDrive]
-  );
-  const driveCoverage = useMemo(
-    () => (isMeasurableArea(driveArea) ? areaCoverage(driveArea.points, driveDetections) : null),
-    [driveArea, driveDetections]
-  );
-  const driveTrail = useMemo(() => trailStats(driveDetections), [driveDetections]);
-
-  const categoryTotals = useMemo(() => comparisonScope.reduce(
-    (acc, d) => {
-      Object.entries(d.troid_categories || {}).forEach(([c, n]) => { acc.troid[c] = (acc.troid[c] || 0) + n; });
-      Object.entries(d.user_categories || {}).forEach(([c, n]) => { acc.user[c] = (acc.user[c] || 0) + n; });
-      return acc;
-    },
-    { troid: {}, user: {} }
-  ), [comparisonScope]);
-  const comparisonCategories = Array.from(new Set([...Object.keys(categoryTotals.troid), ...Object.keys(categoryTotals.user)])).sort();
-  const troidGrandTotal = comparisonScope.reduce((sum, d) => sum + (d.troid_total || 0), 0);
-  const userGrandTotal = comparisonScope.reduce((sum, d) => sum + (d.user_total || 0), 0);
-
-  const requestBarangays = useMemo(() => Array.from(new Set(comparisonData.map((d) => d.barangay).filter(Boolean))).sort(), [comparisonData]);
-  const requestStatuses = useMemo(() => Array.from(new Set(comparisonData.map((d) => d.status).filter(Boolean))).sort(), [comparisonData]);
-  const filteredComparisonData = comparisonData.filter((d) => {
-    const q = requestSearch.trim().toLowerCase();
-    const matchesSearch = !q || d.request_id.toLowerCase().includes(q) || (d.barangay || '').toLowerCase().includes(q);
-    const matchesBarangay = requestBarangayFilter === 'All' || d.barangay === requestBarangayFilter;
-    const matchesStatus = requestStatusFilter === 'All' || d.status === requestStatusFilter;
-    return matchesSearch && matchesBarangay && matchesStatus;
-  });
 
   const onlineBots = boats.filter((b) => b.is_online).length;
 
@@ -615,7 +549,6 @@ const HeatmapView = ({ barangay }) => {
             options={[
               { value: 'live', label: 'Live Heat Map', icon: MapIcon },
               { value: 'hotspots', label: 'Hotspots', icon: Flame },
-              { value: 'comparison', label: 'Post-Cleanup Comparison', icon: ArrowRightLeft },
             ]}
           />
         </div>
@@ -760,246 +693,6 @@ const HeatmapView = ({ barangay }) => {
             </div>
           </div>
         </>
-      )}
-
-      {activeView === 'comparison' && (
-        <>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3">
-            {selectedDrive ? (
-              <span className="text-sm text-slate-600">
-                <span className="font-semibold text-slate-900">{selectedDrive.request_id}</span>
-                {selectedDrive.barangay ? ` · ${selectedDrive.barangay}` : ''}
-                {selectedDrive.collection_area ? ` · ${selectedDrive.collection_area.name}` : ''}
-                <CleanupTypeBadge type={selectedDrive.cleanup_type} className="ml-2" />
-              </span>
-            ) : (
-              <span className="text-sm text-slate-500">
-                {scoped ? `All completed cleanup drives in ${barangay}.` : 'All completed cleanup drives.'} Select one to compare its collection area.
-              </span>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              <select value={heatmapType} onChange={(e) => setHeatmapType(e.target.value)} className={selectClass} aria-label="Map layer">
-                {MAP_LAYERS.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
-              <ShowAreasSwitch on={showAreas} onChange={setShowAreas} title="Outline every collection area" />
-              {selectedDrive && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedRequestId(null)}
-                  className="rounded-lg px-3 py-1.5 text-xs font-semibold text-[#1b4de4] hover:bg-blue-50 transition-colors"
-                >
-                  Show all drives
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsRequestModalOpen(true)}
-                className="flex items-center gap-1.5 rounded-lg bg-[#1b4de4] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#153eb8] transition-colors"
-              >
-                <ListFilter className="w-3.5 h-3.5" />
-                Select request
-              </button>
-            </div>
-          </div>
-
-          {comparisonLoading ? (
-            <div className="flex items-center justify-center h-75 rounded-2xl border border-slate-200 bg-white">
-              <span className="text-sm font-medium text-slate-500">Loading post-cleanup data...</span>
-            </div>
-          ) : comparisonData.length === 0 ? (
-            <div className="flex items-center justify-center h-50 rounded-2xl border border-slate-200 bg-white">
-              <span className="text-sm font-medium text-slate-400">
-                No completed cleanup drives with trash reports{scoped ? ` in ${barangay}` : ''} yet.
-              </span>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
-              <CoverageMap
-                heatPoints={driveHeatPoints}
-                heatType={heatmapType}
-                reports={driveDetections}
-                area={isMeasurableArea(driveArea) ? driveArea : null}
-                showCoverage={showCoverage}
-                fitKey={selectedDrive ? `drive-${selectedDrive.request_id}` : 'drives-all'}
-                emptyText={selectedDrive ? 'TROID reported no points for this drive' : 'TROID reported no points for these drives'}
-                barangay={barangay}
-                outlines={showAreas ? allAreas.filter((a) => a.id !== driveArea?.area_id) : []}
-              />
-              <div className="flex flex-col gap-4">
-                <CoveragePanel
-                  area={driveArea}
-                  coverage={driveCoverage}
-                  showCoverage={showCoverage}
-                  onToggleCoverage={setShowCoverage}
-                  emptyText={
-                    !selectedDrive
-                      ? 'Select a TROID-supported request to compare where TROID went with the collection area it was sent to.'
-                      : selectedDrive.cleanup_type !== 'troid_supported'
-                        ? 'This was an unsupported cleanup: no robot went, so there is no collection area to compare.'
-                        : 'This request has no collection area attached, so there is nothing to compare its coverage with.'
-                  }
-                />
-                {selectedDrive && <TrailPanel trail={driveTrail} count={driveDetections.length} />}
-                <Panel
-                  icon={ArrowRightLeft}
-                  title="TROID vs reported"
-                  aside={
-                    <span className="flex items-center gap-3 text-[11px] font-semibold text-slate-500">
-                      <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#1b4de4]" />TROID</span>
-                      <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" />Reported</span>
-                    </span>
-                  }
-                >
-                  {comparisonCategories.length === 0 ? (
-                    <p className="text-xs text-slate-500">No category counts for this selection.</p>
-                  ) : (
-                    <ul className="flex flex-col gap-3 max-h-64 overflow-y-auto pr-1">
-                      {comparisonCategories.map((cat) => {
-                        const troid = categoryTotals.troid[cat] || 0;
-                        const user = categoryTotals.user[cat] || 0;
-                        const max = Math.max(troid, user, 1);
-                        return (
-                          <li key={cat}>
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-medium text-slate-700">{cat}</span>
-                              <span className="tabular-nums">
-                                <span className="font-semibold text-[#1b4de4]">{troid}</span>
-                                <span className="text-slate-300"> / </span>
-                                <span className="font-semibold text-emerald-600">{user}</span>
-                              </span>
-                            </div>
-                            <div className="mt-1 flex flex-col gap-0.5">
-                              <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                                <div className="h-full bg-[#1b4de4] rounded-full" style={{ width: `${(troid / max) * 100}%` }} />
-                              </div>
-                              <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                                <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${(user / max) * 100}%` }} />
-                              </div>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                  <dl className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-3 gap-3">
-                    <Stat label="TROID" value={troidGrandTotal.toLocaleString()} tone="text-[#1b4de4]" />
-                    <Stat label="Reported" value={userGrandTotal.toLocaleString()} tone="text-emerald-700" />
-                    <Stat
-                      label="Difference"
-                      value={`${troidGrandTotal - userGrandTotal > 0 ? '+' : ''}${troidGrandTotal - userGrandTotal}`}
-                      tone={troidGrandTotal === userGrandTotal ? 'text-slate-400' : troidGrandTotal > userGrandTotal ? 'text-amber-600' : 'text-rose-600'}
-                    />
-                  </dl>
-                </Panel>
-              </div>
-            </div>
-          )}
-        </>
-      )}
-
-      {/* Request selection modal: search + filter, opened via "Select request" */}
-      {isRequestModalOpen && (
-        <div className="fixed inset-0 z-1100 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-3xl max-h-[85vh] rounded-xl bg-white border border-slate-200 flex flex-col">
-            <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-slate-100">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-800">Select a cleanup request</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Compare where TROID went with the request's collection area.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsRequestModalOpen(false)}
-                aria-label="Close"
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 px-6 py-4 border-b border-slate-100">
-              <SearchBar
-                value={requestSearch}
-                onChange={setRequestSearch}
-                placeholder={scoped ? 'Search by request ID...' : 'Search by request ID or barangay...'}
-                className="flex-1"
-              />
-              {!scoped && (
-                <select value={requestBarangayFilter} onChange={(e) => setRequestBarangayFilter(e.target.value)} className={selectClass}>
-                  <option value="All">All barangays</option>
-                  {requestBarangays.map((b) => <option key={b} value={b}>{b}</option>)}
-                </select>
-              )}
-              <select value={requestStatusFilter} onChange={(e) => setRequestStatusFilter(e.target.value)} className={selectClass}>
-                <option value="All">All statuses</option>
-                {requestStatuses.map((s) => <option key={s} value={s} className="capitalize">{s}</option>)}
-              </select>
-            </div>
-
-            <div className="overflow-y-auto overflow-x-auto px-6 py-2 flex-1">
-              {filteredComparisonData.length === 0 ? (
-                <div className="flex items-center justify-center h-40">
-                  <span className="text-sm font-medium text-slate-400">No requests match your search/filters.</span>
-                </div>
-              ) : (
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-left text-slate-400 uppercase tracking-wider border-b border-slate-100 sticky top-0 bg-white">
-                      <th className="py-2 pr-4 font-medium">Request</th>
-                      <th className="py-2 pr-4 font-medium">Barangay</th>
-                      <th className="py-2 pr-4 font-medium">Date</th>
-                      <th className="py-2 pr-4 font-medium">Cleanup</th>
-                      <th className="py-2 pr-4 font-medium">Area</th>
-                      <th className="py-2 pr-4 font-medium text-right">Points</th>
-                      <th className="py-2 pr-4 font-medium text-right">TROID</th>
-                      <th className="py-2 pr-4 font-medium text-right">Reported</th>
-                      <th className="py-2 font-medium text-right">Difference</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-50">
-                    {filteredComparisonData.map((d) => {
-                      const diff = (d.troid_total || 0) - (d.user_total || 0);
-                      const isSelected = selectedRequestId === d.request_id;
-                      return (
-                        <tr
-                          key={d.request_id}
-                          onClick={() => {
-                            setSelectedRequestId(isSelected ? null : d.request_id);
-                            setIsRequestModalOpen(false);
-                          }}
-                          className={`cursor-pointer transition-colors ${isSelected ? 'bg-blue-50 text-slate-900' : 'text-slate-700 hover:bg-slate-50'}`}
-                        >
-                          <td className="py-2.5 pr-4 font-semibold">{d.request_id}</td>
-                          <td className="py-2.5 pr-4">{d.barangay || '—'}</td>
-                          <td className="py-2.5 pr-4 text-slate-500">
-                            {d.date_submitted ? new Date(d.date_submitted).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}
-                          </td>
-                          <td className="py-2.5 pr-4"><CleanupTypeBadge type={d.cleanup_type} /></td>
-                          <td className="py-2.5 pr-4 text-slate-500">{d.collection_area?.name || '—'}</td>
-                          <td className="py-2.5 pr-4 text-right text-slate-500 tabular-nums">{(d.detections || []).length}</td>
-                          <td className="py-2.5 pr-4 text-right font-semibold text-[#1b4de4] tabular-nums">{d.troid_total}</td>
-                          <td className="py-2.5 pr-4 text-right font-semibold text-emerald-600 tabular-nums">{d.user_total}</td>
-                          <td className={`py-2.5 text-right font-bold tabular-nums ${diff === 0 ? 'text-slate-400' : diff > 0 ? 'text-amber-600' : 'text-rose-600'}`}>
-                            {diff > 0 ? `+${diff}` : diff}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            <div className="flex justify-end px-6 py-4 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setIsRequestModalOpen(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

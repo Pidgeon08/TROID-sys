@@ -16,7 +16,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from . import backup, bot_auth, boundaries, drives, live, mqtt_client, priority, views, water
+from . import backup, bot_auth, boundaries, drives, live, mqtt_client, overlap, priority, views, water
 from .drives import TRASH_ITEMS
 from .models import (
     AuditLog, Boat, CollectionArea, DeploymentSchedule, DetectionEvent, LetterFile, Notification, Operator,
@@ -133,13 +133,15 @@ class SessionAuthenticationTests(TestCase):
 @override_settings(API_AUTH_ENFORCED=True)
 class LetterUploadTests(TestCase):
     PDF = base64.b64encode(b'%PDF-1.7 a letter').decode()
+    PHOTOS = [{'label': 'area.jpg', 'image_data': 'data:image/jpeg;base64,/9j/4AAQ'}]
 
     def setUp(self):
         self.client = APIClient()
         self.user = make_user('barangay')
 
     def create(self, letter=None):
-        data = {'request_type': 'Cleanup', 'request_id': 'REQ-TEST', 'cleanup_type': 'unsupported', 'location_name': 'Near the bridge'}
+        data = {'request_type': 'Cleanup', 'request_id': 'REQ-TEST', 'cleanup_type': 'unsupported',
+                'location_name': 'Near the bridge', 'photos': self.PHOTOS}
         if letter:
             data['letter'] = letter
         return self.client.post('/api/requests/', data, format='json', **session_header(self.user))
@@ -178,6 +180,7 @@ class LetterUploadTests(TestCase):
             'location_name': '',
             'collection_area': area.id,
             'letter': {'name': 'real.pdf', 'data': self.PDF},
+            'photos': self.PHOTOS,
         }
 
         response = self.client.post('/api/requests/', data, format='json', **session_header(self.user))
@@ -190,6 +193,25 @@ class LetterUploadTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertFalse(Request.objects.exists())
+
+    def test_a_photo_of_the_area_is_required(self):
+        letter = {'name': 'letter.pdf', 'data': self.PDF}
+        for photos in (None, [], [{'label': 'empty.jpg', 'image_data': ''}], 'not a list'):
+            with self.subTest(photos=photos):
+                data = {'request_type': 'Cleanup', 'request_id': 'REQ-TEST', 'cleanup_type': 'unsupported',
+                        'location_name': 'Near the bridge', 'letter': letter}
+                if photos is not None:
+                    data['photos'] = photos
+                response = self.client.post('/api/requests/', data, format='json', **session_header(self.user))
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('photos', response.json())
+                self.assertFalse(Request.objects.exists())
+
+        response = self.create(letter)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(len(response.json()['photos']), 1)
 
     def test_bad_files_are_rejected_and_nothing_is_saved(self):
         too_big = base64.b64encode(b'%PDF-' + b'x' * (5 * 1024 * 1024)).decode()
@@ -216,6 +238,7 @@ class LetterUploadTests(TestCase):
             'letter_size': '9 MB',
             'letter_content_type': 'application/msword',
             'letter': {'name': 'real.pdf', 'data': self.PDF},
+            'photos': self.PHOTOS,
         }
 
         response = self.client.post('/api/requests/', data, format='json', **session_header(self.user))
@@ -233,6 +256,64 @@ class LetterUploadTests(TestCase):
         self.assertNotIn(self.PDF, listing.content.decode())
 
 
+class UnofficialAreaRequestTests(TestCase):
+    """A barangay or NGO may send a request to a new area of its own that CENRO hasn't approved
+    yet (an unofficial one); CENRO approving the request makes the area official."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.barangay = make_user('barangay')
+        self.admin = make_user('admin')
+        User.objects.filter(pk=self.barangay.pk).update(location='Poro')
+        self.area = CollectionArea.objects.create(name='New Reach', barangay='Poro', status='pending')
+
+    def submit(self, area):
+        return self.client.post('/api/requests/', {
+            'barangay': 'Poro', 'cleanup_type': 'troid_supported', 'collection_area': area.id,
+            'letter': {'name': 'real.pdf', 'data': LetterUploadTests.PDF}, 'photos': LetterUploadTests.PHOTOS,
+        }, format='json', **session_header(self.barangay))
+
+    def test_a_request_can_go_to_an_unofficial_area(self):
+        response = self.submit(self.area)
+
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()['collection_area_detail']['status'], 'pending')
+
+    def test_an_archived_area_cannot_be_chosen(self):
+        declined = CollectionArea.objects.create(name='Old Reach', barangay='Poro', status='declined')
+        deleted = CollectionArea.objects.create(name='Gone Reach', barangay='Poro', status='approved', archived=True)
+        for area in (declined, deleted):
+            with self.subTest(area=area.name):
+                response = self.submit(area)
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('collection_area', response.json())
+        self.assertFalse(Request.objects.exists())
+
+    def test_cenro_approving_the_request_makes_the_area_official(self):
+        req = Request.objects.create(status='pending_admin_approval', barangay='Poro', collection_area=self.area)
+
+        response = self.client.post(f'/api/requests/{req.request_id}/admin_approve/', **session_header(self.admin))
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.area.refresh_from_db()
+        self.assertEqual((self.area.status, self.area.reviewed_by), ('approved', self.admin.name))
+        self.assertIsNotNone(self.area.date_reviewed)
+        notice = Notification.objects.get(notif_type='area_approved')
+        self.assertEqual((notice.recipient, notice.collection_area), (self.barangay, self.area))
+
+    def test_a_request_whose_area_was_archived_is_not_approved(self):
+        self.area.status = 'declined'
+        self.area.save()
+        req = Request.objects.create(status='pending_admin_approval', barangay='Poro', collection_area=self.area)
+
+        response = self.client.post(f'/api/requests/{req.request_id}/admin_approve/', **session_header(self.admin))
+
+        self.assertEqual(response.status_code, 400)
+        req.refresh_from_db()
+        self.assertEqual(req.status, 'pending_admin_approval')
+
+
 class RequestCleanupTypeTests(TestCase):
     """TROID-supported cleanups choose a collection area; unsupported ones only give a location."""
 
@@ -243,7 +324,8 @@ class RequestCleanupTypeTests(TestCase):
         self.area = CollectionArea.objects.create(name='Bridge', barangay='Poro', status='approved')
 
     def submit(self, **data):
-        body = {'barangay': 'Poro', 'letter': {'name': 'real.pdf', 'data': LetterUploadTests.PDF}, **data}
+        body = {'barangay': 'Poro', 'letter': {'name': 'real.pdf', 'data': LetterUploadTests.PDF},
+                'photos': LetterUploadTests.PHOTOS, **data}
         return self.client.post('/api/requests/', body, format='json', **session_header(self.user))
 
     def test_a_troid_supported_cleanup_needs_a_collection_area(self):
@@ -382,6 +464,7 @@ class CityAdminNotificationTests(TestCase):
         data = {
             'request_id': 'REQ-TEST', 'barangay': 'Poro', 'cleanup_type': 'unsupported', 'location_name': 'Near the bridge',
             'letter': {'name': 'real.pdf', 'data': LetterUploadTests.PDF},
+            'photos': LetterUploadTests.PHOTOS,
         }
 
         response = self.client.post('/api/requests/', data, format='json', **session_header(self.barangay))
@@ -458,6 +541,80 @@ PORO_DRY_LAND = (16.61604, 120.28626)
 SEA_500_M_OFF_PORO = [16.61828, 120.27289]
 SEA_2_KM_OFF_PORO = [16.61828, 120.25789]
 IN_BAUANG = [16.53, 120.33]
+
+
+class AreaOverlapGeometryTests(SimpleTestCase):
+    SQUARE = [[0, 0], [0, 10], [10, 10], [10, 0]]
+
+    def overlaps(self, a, b, a_closed=True, b_closed=True):
+        return overlap.shapes_overlap(a, a_closed, b, b_closed)
+
+    def test_crossing_and_nested_shapes_overlap(self):
+        for name, other, closed in (
+            ('edges cross', [[5, 5], [5, 15], [15, 15], [15, 5]], True),
+            ('one inside the other', [[2, 2], [2, 4], [4, 4], [4, 2]], True),
+            ('drawn exactly over it', self.SQUARE, True),
+            ('a line crossing it', [[-5, 5], [15, 5]], False),
+            ('a line inside it', [[2, 2], [8, 8]], False),
+            ('a chord from edge to edge', [[0, 5], [10, 5]], False),
+        ):
+            with self.subTest(name):
+                self.assertTrue(self.overlaps(self.SQUARE, other, b_closed=closed))
+                self.assertTrue(self.overlaps(other, self.SQUARE, a_closed=closed))
+        self.assertTrue(self.overlaps([[0, 0], [10, 10]], [[0, 10], [10, 0]], False, False))
+
+    def test_separate_and_side_by_side_shapes_do_not(self):
+        for name, other, closed in (
+            ('far apart', [[20, 20], [20, 30], [30, 30], [30, 20]], True),
+            ('sharing an edge', [[0, 10], [0, 20], [10, 20], [10, 10]], True),
+            ('sharing a corner', [[10, 10], [10, 20], [20, 20], [20, 10]], True),
+            ('a line along its edge', [[0, 10], [10, 10]], False),
+            ('a line outside it', [[-5, -5], [-5, 15]], False),
+        ):
+            with self.subTest(name):
+                self.assertFalse(self.overlaps(self.SQUARE, other, b_closed=closed))
+                self.assertFalse(self.overlaps(other, self.SQUARE, a_closed=closed))
+        self.assertFalse(self.overlaps([[0, 0], [10, 0]], [[0, 5], [10, 5]], False, False))
+
+
+class CollectionAreaOverlapTests(TestCase):
+    """A new or reshaped area may not overlap another area still in use, official or not."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = make_user('admin')
+        self.existing = CollectionArea.objects.create(
+            name='Poro Reach', barangay='Poro', status='pending', points=around(*IN_PORO), closed=True,
+        )
+
+    def add(self, points):
+        body = {'name': 'New', 'barangay': 'Poro', 'closed': True, 'points': points}
+        return self.client.post('/api/collection-areas/', body, format='json', **session_header(self.admin))
+
+    def test_an_overlapping_area_is_refused(self):
+        lat, lng = IN_PORO
+        response = self.add(around(lat + 0.0002, lng))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Poro Reach', response.json()['points'][0])
+        self.assertEqual(CollectionArea.objects.count(), 1)
+
+    def test_archived_areas_are_ignored(self):
+        for change in ({'status': 'declined'}, {'archived': True}):
+            with self.subTest(change=change):
+                CollectionArea.objects.filter(pk=self.existing.pk).update(**{'status': 'pending', 'archived': False, **change})
+                CollectionArea.objects.exclude(pk=self.existing.pk).delete()
+
+                self.assertEqual(self.add(around(*IN_PORO)).status_code, 201)
+
+    def test_an_area_may_be_reshaped_over_its_own_old_shape(self):
+        lat, lng = IN_PORO
+        response = self.client.patch(
+            f'/api/collection-areas/{self.existing.area_id}/', {'points': around(lat + 0.0001, lng)},
+            format='json', **session_header(self.admin),
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
 
 
 class CollectionAreaBoundaryTests(TestCase):
@@ -614,6 +771,8 @@ class CollectionAreaNotificationTests(TestCase):
         for decision, data, notif_type in (('approve', {}, 'area_approved'), ('decline', {'reason': 'Overlaps Poro Shore'}, 'area_archived')):
             with self.subTest(decision=decision):
                 Notification.objects.all().delete()
+                # Each subtest draws the same area, which may not overlap the last one's.
+                CollectionArea.objects.all().delete()
                 area = self.submit()
                 Notification.objects.all().delete()
 
@@ -747,6 +906,7 @@ class RealtimeNotificationTests(TestCase):
         data = {
             'request_id': 'REQ-LIVE', 'barangay': 'Poro', 'cleanup_type': 'unsupported', 'location_name': 'Near the bridge',
             'letter': {'name': 'real.pdf', 'data': LetterUploadTests.PDF},
+            'photos': LetterUploadTests.PHOTOS,
         }
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.post('/api/requests/', data, format='json', **session_header(self.barangay))
@@ -1248,63 +1408,6 @@ class HeatmapCoverageDataTests(TestCase):
     def heatmap(self, **params):
         return self.client.get('/api/heatmap/', params, **session_header(self.admin)).json()
 
-    def test_comparison_lists_each_drives_detections_in_order(self):
-        now = timezone.now()
-        self.detect(16.6166, 120.2866, now, request=self.req)
-        self.detect(16.6165, 120.2865, now - timedelta(minutes=5), request=self.req)
-        self.detect(16.0, 120.0, now)  # another drive's point
-
-        response = self.client.get('/api/requests/post-cleanup-comparison/', **session_header(self.admin))
-
-        self.assertEqual(response.status_code, 200)
-        [drive] = response.json()
-        self.assertEqual(drive['bot'], self.boat.label)
-        self.assertEqual(
-            [(d['latitude'], d['longitude']) for d in drive['detections']],
-            [(16.6165, 120.2865), (16.6166, 120.2866)],
-        )
-        self.assertEqual(drive['collection_area']['points'], self.area.points)
-
-    def test_a_barangay_account_compares_only_its_own_barangays_drives(self):
-        Request.objects.create(email='other@example.com', status='completed', barangay='Catbangen',
-                               trash_categories={'Plastic': 1})
-        poro = make_user('barangay')
-        User.objects.filter(pk=poro.pk).update(location='Poro')
-        nowhere = User.objects.create(name='No Barangay', email='none@example.com', role='ngo', session_token='none-session')
-
-        mine = self.client.get('/api/requests/post-cleanup-comparison/', **session_header(poro)).json()
-        none = self.client.get('/api/requests/post-cleanup-comparison/', **session_header(nowhere)).json()
-
-        self.assertEqual([d['request_id'] for d in mine], [self.req.request_id])
-        self.assertEqual(none, [])
-        self.assertEqual(len(self.comparison()), 2)  # CENRO still sees every barangay
-
-    def comparison(self):
-        response = self.client.get('/api/requests/post-cleanup-comparison/', **session_header(self.admin))
-        self.assertEqual(response.status_code, 200)
-        return {d['request_id']: d for d in response.json()}
-
-    def test_only_troid_supported_drives_carry_their_collection_area(self):
-        unsupported = Request.objects.create(
-            email='other@example.com', status='completed', barangay='Poro', cleanup_type='unsupported',
-            location_name='Near the bridge', collection_area=self.area, trash_categories={'Plastic': 1},
-        )
-
-        drives = self.comparison()
-
-        self.assertEqual(drives[self.req.request_id]['cleanup_type'], 'troid_supported')
-        self.assertEqual(drives[self.req.request_id]['collection_area']['id'], self.area.id)
-        self.assertEqual(drives[unsupported.request_id]['cleanup_type'], 'unsupported')
-        self.assertIsNone(drives[unsupported.request_id]['collection_area'])
-
-    def test_a_drive_the_robot_reported_from_counts_as_troid_supported(self):
-        self.detect(16.6166, 120.2866, timezone.now(), request=self.req)
-
-        drive = self.comparison()[self.req.request_id]
-
-        self.assertEqual(drive['cleanup_type'], 'troid_supported')
-        self.assertEqual(drive['collection_area']['id'], self.area.id)
-
     def test_collection_areas_can_be_limited_to_troid_supported_cleanups(self):
         def area(name):
             return CollectionArea.objects.create(name=name, barangay='Poro', closed=True, status='approved', points=self.area.points)
@@ -1437,7 +1540,6 @@ class EndpointRoleTests(TestCase):
         self.assert_roles('post', f'/api/requests/{rid}/submit_trash_report/', REQUESTER_ROLES, {})
         self.assert_roles('get', f'/api/requests/{rid}/letter/', STAFF_ROLES)
         self.assert_roles('get', f'/api/requests/{rid}/troid_count/', REQUESTER_ROLES)
-        self.assert_roles('get', '/api/requests/post-cleanup-comparison/', REQUESTER_ROLES)
         self.assert_roles('post', f'/api/requests/{rid}/redirect-area/', ('admin',), {})
         self.assert_roles('post', f'/api/requests/{rid}/merge/', ('admin',), {})
         self.assert_roles('post', f'/api/requests/{rid}/unmerge/', ('admin',), {})
@@ -2835,8 +2937,39 @@ class ResendRequestTests(TestCase):
         req.refresh_from_db()
         return req
 
-    def resend(self, req, user=None):
-        return self.client.post(f'/api/requests/{req.request_id}/resend/', {}, format='json', **session_header(user or self.owner))
+    def new_date(self, days_ahead=10):
+        return (timezone.localtime(timezone.now(), views.APP_TIMEZONE).date() + timedelta(days=days_ahead)).isoformat()
+
+    def resend(self, req, user=None, **data):
+        body = {'preferred_date': self.new_date(), 'preferred_time': '08:00', **data}
+        return self.client.post(f'/api/requests/{req.request_id}/resend/', body, format='json', **session_header(user or self.owner))
+
+    def test_a_new_preferred_date_and_time_must_be_chosen(self):
+        req = self.waiting()
+        req.preferred_date, req.preferred_time = '2026-01-05', '09:00'
+        req.save()
+        for name, data, field in (
+            ('no date', {'preferred_date': ''}, 'preferred_date'),
+            ('not a date', {'preferred_date': 'next week'}, 'preferred_date'),
+            ('not a real day', {'preferred_date': '2027-02-30'}, 'preferred_date'),
+            ('under a week ahead', {'preferred_date': self.new_date(6)}, 'preferred_date'),
+            ('no time', {'preferred_time': ''}, 'preferred_time'),
+            ('not a time', {'preferred_time': 'morning'}, 'preferred_time'),
+        ):
+            with self.subTest(name):
+                response = self.resend(req, **data)
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.json())
+        req.refresh_from_db()
+        self.assertIsNone(req.resent_at)
+
+        response = self.resend(req, preferred_date=self.new_date(7), preferred_time='14:00')
+
+        self.assertEqual(response.status_code, 200, response.content)
+        req.refresh_from_db()
+        self.assertEqual((req.preferred_date, req.preferred_time), (self.new_date(7), '14:00'))
+        self.assertIn('was 2026-01-05 09:00', req.status_history.get().details)
 
     def test_after_20_days_it_reminds_the_city_admins(self):
         req = self.waiting()
@@ -2938,6 +3071,59 @@ class MergeRequestTests(TestCase):
             sorted(n.recipient.email for n in Notification.objects.filter(notif_type='merged')),
             ['lingsat@example.com', 'ngo@example.com'],
         )
+
+    def merge_on(self, others, day=None):
+        body = {'request_ids': [o.request_id for o in others]}
+        if day is not None:
+            body['preferred_date'] = day
+        return self.client.post(f'/api/requests/{self.main.request_id}/merge/', body, format='json', **session_header(self.admin))
+
+    def dated(self, req, day, time):
+        Request.objects.filter(pk=req.pk).update(preferred_date=day, preferred_time=time)
+        req.refresh_from_db()
+
+    def test_two_dates_take_the_later_one_and_its_time(self):
+        self.dated(self.main, '2026-12-10', '07:00')
+        self.dated(self.ngo_req, '2026-12-14', '09:00')
+
+        response = self.merge_on([self.ngo_req])
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.main.refresh_from_db()
+        self.assertEqual((self.main.preferred_date, self.main.preferred_time), ('2026-12-14', '09:00'))
+        note = self.main.status_history.get(label='Requests Merged by CENRO').details
+        self.assertIn('Cleanup date set to 2026-12-14 09:00 (was 2026-12-10 07:00)', note)
+        self.assertIn('planned for 2026-12-14', Notification.objects.get(notif_type='merged').message)
+
+    def test_three_dates_or_more_choose_one_of_those_in_between(self):
+        extra = self.make('pending_admin_approval', self.ngo)
+        self.dated(self.main, '2026-12-10', '07:00')
+        self.dated(self.ngo_req, '2026-12-12', '08:00')
+        self.dated(self.lingsat_req, '2026-12-14', '09:00')
+        self.dated(extra, '2026-12-20', '10:00')
+        others = [self.ngo_req, self.lingsat_req, extra]
+        for day in (None, '', '2026-12-10', '2026-12-20', '2026-12-13'):
+            with self.subTest(day=day):
+                response = self.merge_on(others, day)
+
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('preferred_date', response.json())
+        self.assertFalse(Request.objects.filter(status='merged').exists())
+
+        response = self.merge_on(others, '2026-12-14')
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.main.refresh_from_db()
+        self.assertEqual((self.main.preferred_date, self.main.preferred_time), ('2026-12-14', '09:00'))
+
+    def test_the_same_date_keeps_the_main_requests_time(self):
+        self.dated(self.main, '2026-12-10', '07:00')
+        self.dated(self.ngo_req, '2026-12-10', '15:00')
+
+        self.assertEqual(self.merge_on([self.ngo_req], '2026-12-11').status_code, 400)
+        self.assertEqual(self.merge_on([self.ngo_req]).status_code, 200)
+        self.main.refresh_from_db()
+        self.assertEqual((self.main.preferred_date, self.main.preferred_time), ('2026-12-10', '07:00'))
 
     def test_every_party_gets_the_main_requests_updates_and_results(self):
         self.merge(self.ngo_req, self.lingsat_req)

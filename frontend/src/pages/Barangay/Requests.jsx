@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { FileText, Clock, CheckCircle2, Eye, MapPin, Plus, Recycle } from "lucide-react";
 import api from "../../services/api";
 import { useUnreadNotifications } from "../../hooks/useUnreadNotifications";
@@ -13,7 +13,8 @@ import { pageKeepingPlace, usePageSize } from "../../hooks/usePageSize";
 import RequestFilters from "../../components/RequestFilters";
 import { useRequestFilters } from "../../hooks/useRequestFilters";
 import { filterRequests, sortRequests } from "../../utils/requestFilters";
-import { LIVE, useLiveVersion } from "../../hooks/useLiveUpdates";
+import { LIVE, checkLiveNow, useLiveVersion } from "../../hooks/useLiveUpdates";
+import RequestForm from "./RequestForm";
 
 const DEFAULT_PAGE_SIZE = 10;
 
@@ -29,6 +30,13 @@ export default function BarangayRequests({ currentUser }) {
   };
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
+  // The request form, as a dialog over this page (?new=1 opens it, e.g. from the old form link).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [formOpen, setFormOpen] = useState(() => searchParams.get("new") === "1");
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    if (searchParams.get("new") === "1") setSearchParams((p) => { p.delete("new"); return p; }, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   // Loaded again when this data changes anywhere, so the page stays current without a reload.
   const live = useLiveVersion(LIVE.requests, LIVE.schedules);
@@ -53,7 +61,7 @@ export default function BarangayRequests({ currentUser }) {
     }
     load();
     return () => { cancelled = true; };
-  }, [currentUser?.name, live]);
+  }, [currentUser?.name, live, reloadKey]);
 
   const changeFilters = (changes) => { update(changes); setCurrentPage(1); };
   const clearFilters = () => { clear(); setCurrentPage(1); };
@@ -81,7 +89,7 @@ export default function BarangayRequests({ currentUser }) {
         <div className="flex items-center gap-2.5">
           <NotificationBell currentUser={currentUser} userType={currentUser?.role === "ngo" ? "ngo" : "barangay"} />
           <button
-            onClick={() => navigate("/barangay/request")}
+            onClick={() => setFormOpen(true)}
             className="flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
             <Plus size={15} />
@@ -173,6 +181,19 @@ export default function BarangayRequests({ currentUser }) {
         )}
       </div>
       </>
+      )}
+      {formOpen && (
+        <RequestForm
+          currentUser={currentUser}
+          onClose={() => setFormOpen(false)}
+          onSubmitted={() => {
+            setFormOpen(false);
+            setCurrentPage(1);
+            // Show the new request straight away, without waiting for the next live update.
+            setReloadKey((k) => k + 1);
+            checkLiveNow();
+          }}
+        />
       )}
     </div>
   );

@@ -26,10 +26,11 @@ import {
 } from "lucide-react";
 import api from "../services/api";
 import { logAudit } from "../services/auditLog";
-import { AreaDraftLayers, BarangayOutline, WaterwaysLayer } from "./AreaDrawing";
+import { AreaDraftLayers, BarangayOutline, OverlapNote, WaterNote, WaterwaysLayer } from "./AreaDrawing";
+import { overlappingArea } from "../utils/areaOverlap";
 import { useAreaDraft } from "../hooks/useAreaDraft";
 import { BARANGAYS, areaSizeProblem, canonicalBarangay } from "../utils/barangayBoundaries";
-import { MOSTLY_LAND_RATIO, areaWater, formatArea, formatDistance } from "../utils/coverage";
+import { MOSTLY_LAND_RATIO, areaWater } from "../utils/coverage";
 import {
   EMPTY_AREA_DETAILS,
   WATER_BODY_TYPES,
@@ -47,8 +48,9 @@ import { LIVE, useLiveVersion } from "../hooks/useLiveUpdates";
 import { isAreaNotification, useMarkAreaRead, useUnreadNotifications } from "../hooks/useUnreadNotifications";
 import { UnreadDot } from "./ui/UnreadDot";
 import AreaDetails from "./AreaDetails";
-import { AREA_COLOR, STATUS_META, mapArea, shapeSize } from "../utils/collectionAreaInfo";
+import { AREA_COLOR, STATUS_META, mapArea, serverReason, shapeSize } from "../utils/collectionAreaInfo";
 import { HeatmapLayer } from "./MapLayers";
+import { AREA_HEAT, heatPoints as toHeatPoints, heatScaleText } from "../utils/heat";
 import { LEGEND_CLASSES } from "../constants/mapLayers";
 
 const DEFAULT_CENTER = [16.6195, 120.314];
@@ -75,41 +77,6 @@ function centroid(points) {
   if (!points.length) return null;
   const sum = points.reduce((acc, p) => [acc[0] + p[0], acc[1] + p[1]], [0, 0]);
   return [sum[0] / points.length, sum[1] / points.length];
-}
-
-/** How much of the shape being drawn is waterway: none blocks saving, mostly land is a warning. */
-function WaterNote({ water }) {
-  const size = water.unit === "m" ? formatDistance : formatArea;
-  const pct = water.size ? Math.round((water.water / water.size) * 100) : 0;
-  const what = water.unit === "m" ? "line" : "area";
-  if (water.status === "none") {
-    return (
-      <p className="rounded-md border border-red-100 bg-red-50 px-2.5 py-2 text-red-700" role="alert">
-        No mapped waterway {water.unit === "m" ? "along" : "inside"} this {what}. TROID only cleans the water, so draw it over a river, creek,
-        canal or pond (blue on the map). It can&apos;t be saved until it takes some in.
-      </p>
-    );
-  }
-  if (water.status === "mostlyLand") {
-    return (
-      <p className="rounded-md border border-amber-100 bg-amber-50 px-2.5 py-2 text-amber-800" role="alert">
-        Mostly land: only {pct}% of this {what} is waterway ({size(water.water)} of {size(water.size)}). TROID only cleans the water, so
-        keep the {what} close to it. You can still save it.
-      </p>
-    );
-  }
-  return (
-    <p className="flex items-center justify-between gap-2">
-      <span>Waterway {water.unit === "m" ? "along it" : "inside"}</span>
-      <span className="font-semibold text-sky-700">{size(water.water)} of {size(water.size)} ({pct}%)</span>
-    </p>
-  );
-}
-
-/** The server's reason, without the field name it is filed under. */
-function serverReason(err, fallback) {
-  const message = (err?.message || "").replace(/^\w+: /, "");
-  return message && !message.startsWith("API error") ? message : fallback;
 }
 
 /** Flies to `position`; `offsetX` (px) puts it that far left of the middle, clear of the details card. */
@@ -199,6 +166,7 @@ function HeatmapToggle({ heat, onToggle, onPeriod }) {
           <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             Low <span className={`h-1.5 flex-1 rounded-full ${LEGEND_CLASSES["Waste Density"]}`} /> High
           </div>
+          {heatScaleText(heat.scale) && <p className="text-[10px] text-slate-400">{heatScaleText(heat.scale)}, at this zoom</p>}
         </div>
       )}
     </div>
@@ -242,7 +210,9 @@ function AreaCard({ area, side, busy, heat, onToggleHeat, onHeatPeriod, onClose,
           </p>
         )}
         {side === "barangay" && area.status === "pending" && (
-          <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Waiting for CENRO to approve it.</p>
+          <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            Unofficial until CENRO approves it, or approves a request sent to it. It can already be chosen for requests.
+          </p>
         )}
         <AreaDetails area={area} />
       </div>
@@ -374,22 +344,17 @@ export default function CollectionAreasPage({ side = "admin" }) {
     return () => { cancelled = true; };
   }, [heatKey, liveDetections]);
   const heatLoaded = heatKey && heatData.key === heatKey ? heatData : null;
-  const heatPoints = useMemo(
-    () => (heatLoaded?.reports || []).map((r) => [r.latitude, r.longitude, r.weight ?? 0.5]),
-    [heatLoaded]
-  );
-  // One area holds many detections close together: tighter spots, and "hot" scaled to how many
-  // there are, so the worst parts stand out instead of the whole area turning red.
-  const heatOptions = useMemo(
-    () => ({ radius: 22, blur: 18, max: Math.max(1, heatPoints.length / 25) }),
-    [heatPoints.length]
-  );
+  const heatPoints = useMemo(() => toHeatPoints(heatLoaded?.reports), [heatLoaded]);
+  // One area holds many detections close together, so tighter spots; the scale follows the items
+  // found there (MapLayers heatScale), so the worst parts stand out instead of the whole area turning red.
+  const [heatScale, setHeatScale] = useState(null);
   const heat = {
     on: heatOn,
     period: heatPeriod,
     loading: Boolean(heatKey) && !heatLoaded,
     failed: Boolean(heatLoaded?.failed),
     reports: heatLoaded?.reports || [],
+    scale: heatPoints.length ? heatScale : null,
   };
 
   const editing = mode === "edit" ? editTarget : null;
@@ -407,7 +372,12 @@ export default function CollectionAreasPage({ side = "admin" }) {
     () => (reshaping && draft.canSave && draft.isPolygon ? areaSizeProblem(draft.points, form.barangay) : null),
     [reshaping, draft.canSave, draft.isPolygon, draft.points, form.barangay]
   );
-  const shapeReady = !reshaping || (draft.canSave && shapeWater?.status !== "none" && !sizeProblem);
+  // Areas may not overlap (the server refuses it too, also against areas this page doesn't list).
+  const overlapsArea = useMemo(
+    () => (reshaping && draft.canSave ? overlappingArea(draft.points, draft.isPolygon, areas, editing?.id) : null),
+    [reshaping, draft.canSave, draft.points, draft.isPolygon, areas, editing?.id]
+  );
+  const shapeReady = !reshaping || (draft.canSave && shapeWater?.status !== "none" && !sizeProblem && !overlapsArea);
   const canSave = Boolean(form.barangay && form.name.trim() && shapeReady && !saving);
 
   const setField = (field) => (e) => setForm((prev) => ({ ...prev, [field]: e.target.value }));
@@ -689,6 +659,7 @@ export default function CollectionAreasPage({ side = "admin" }) {
             Too large: {sizeProblem} It can&apos;t be saved until it&apos;s smaller.
           </p>
         )}
+        {overlapsArea && <OverlapNote area={overlapsArea} />}
         {shapeWater && <WaterNote water={shapeWater} />}
         {editing && reshaping && editing.requestCount > 0 && (
           <p className="text-amber-700">
@@ -811,7 +782,7 @@ export default function CollectionAreasPage({ side = "admin" }) {
             ? "Finish the new shape, or click Keep old to leave it as it was."
             : "Changes apply straight away. The area keeps its status."
           : isBarangay
-            ? "New areas go to CENRO for approval. Once approved, they can be chosen for TROID-supported requests."
+            ? "New areas are unofficial until CENRO approves them, or approves a request sent to them. They can be chosen for requests straight away."
             : "Areas CENRO adds are approved straight away."}
       </p>
     </div>
@@ -958,7 +929,7 @@ export default function CollectionAreasPage({ side = "admin" }) {
                   />
                 )
               )}
-              {heatPoints.length > 0 && <HeatmapLayer points={heatPoints} type="Waste Density" options={heatOptions} />}
+              {heatPoints.length > 0 && <HeatmapLayer points={heatPoints} type="Waste Density" options={AREA_HEAT} onScale={setHeatScale} />}
               {mode && <BarangayOutline barangay={form.barangay} fit={mode === "add" || barangayChanged} />}
               {!mode && isBarangay && ownBarangay && <BarangayOutline barangay={ownBarangay} fit={areas.length === 0} />}
               {/* The shape it had, for reference once it changes; the shape being edited is the draft. */}

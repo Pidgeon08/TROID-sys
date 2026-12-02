@@ -62,7 +62,7 @@ class Command(BaseCommand):
     help = (
         'Seeds realistic demo cleanup requests (spread across the last N days, with varied '
         'barangays/statuses/trash categories) plus matching Collection Area polygons, so the '
-        'Report Generation, Heatmap post-cleanup comparison, and Collection Areas pages all have '
+        'Report Generation, Heatmap, and Collection Areas pages all have '
         'real data to work with. Demo rows are tagged so they can be cleared later with --clear.'
     )
 
@@ -93,7 +93,7 @@ class Command(BaseCommand):
         now = timezone.now()
 
         # One approved collection area per barangay, so completed demo requests have
-        # a real polygon to carry — this is what HeatmapView draws on the post-cleanup map.
+        # a real polygon to carry — this is what the Heatmap and Collection Areas maps draw.
         areas_by_barangay = {}
         for barangay, (lat, lng) in BARANGAY_CENTERS.items():
             area = CollectionArea.objects.create(

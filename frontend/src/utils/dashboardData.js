@@ -55,12 +55,11 @@ export function latestSteps(requests, matches, limit = 5) {
 }
 
 /**
- * The Reports page, opened on the dashboard's period and comparison, scrolled to one of its charts
- * (Reports' CHART_NAMES), and in one barangay if given.
+ * The Reports page (the requests report), opened on the requests submitted in the dashboard's
+ * period, and in one barangay if given. `chart` is kept for callers but no longer used.
  */
 export function reportsLink(reportsPath, period, chart, barangay = "") {
-  const params = new URLSearchParams({ from: period.from, to: period.to, compare: "month" });
-  if (chart) params.set("chart", chart);
+  const params = new URLSearchParams({ from: period.from, to: period.to });
   if (barangay) params.set("barangay", barangay);
   return `${reportsPath}?${params}`;
 }

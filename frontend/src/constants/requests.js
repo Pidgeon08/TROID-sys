@@ -74,6 +74,14 @@ export function fillTroidCounts(values, counts) {
   );
 }
 
+// The times a requester can ask a cleanup to start (the request form, and resending a request).
+export const REQUEST_TIME_SLOTS = [
+  "06:00", "07:00", "08:00", "09:00", "10:00", "11:00", "12:00",
+  "13:00", "14:00", "15:00", "16:00", "17:00", "18:00",
+];
+// A cleanup's preferred date must be at least this many days ahead (Request.MIN_NOTICE_DAYS).
+export const MIN_NOTICE_DAYS = 7;
+
 // YYYY-MM-DD in Manila, the zone the server dates schedules and sessions in.
 export function manilaDate(date) {
   return date.toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
@@ -149,7 +157,14 @@ function mapTrashReportDetails(raw) {
 }
 
 function mapCollectionArea(detail) {
-  return detail ? { id: detail.id, areaId: detail.area_id, name: detail.name, waterBodyType: detail.water_body_type || '' } : null;
+  return detail ? {
+    id: detail.id,
+    areaId: detail.area_id,
+    name: detail.name,
+    waterBodyType: detail.water_body_type || '',
+    // Drawn by the barangay or NGO with the request; official once CENRO approves the request.
+    unofficial: detail.status === 'pending',
+  } : null;
 }
 
 // The request a merged one was folded into: its cleanup, schedule and results are the merged one's too.

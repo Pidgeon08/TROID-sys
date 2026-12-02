@@ -7,10 +7,14 @@ import { formatChange } from "../../utils/reportData";
 export const CURRENT_COLOR = "#3B82F6";
 export const PREVIOUS_COLOR = "#94A3B8";
 
-/** Up/down arrow and percent for a change; green is more, red is less, grey is none. */
-export const Change = ({ change, className = "" }) => {
+/**
+ * Up/down arrow and percent for a change; green is better, red is worse, grey is none. More is
+ * better unless `lowerIsBetter` (trash: fewer bags, less weight, fewer pieces is the good news).
+ */
+export const Change = ({ change, lowerIsBetter = false, className = "" }) => {
   if (change === undefined) return null;
-  const tone = change === null || change === 0 ? "text-slate-400" : change > 0 ? "text-emerald-600" : "text-rose-600";
+  const better = lowerIsBetter ? change < 0 : change > 0;
+  const tone = change === null || change === 0 ? "text-slate-400" : better ? "text-emerald-600" : "text-rose-600";
   return (
     <span className={`inline-flex items-center gap-0.5 font-semibold whitespace-nowrap ${tone} ${className}`}>
       {change !== null && change !== 0 && (

@@ -5,7 +5,7 @@ import re
 
 from django.utils import timezone
 from rest_framework import serializers
-from . import boundaries, water
+from . import boundaries, overlap, water
 from .models import Boat, DetectionEvent, User, Operator, Request, StatusHistory, Photo, DeploymentSchedule, LandfillRecord, RecyclingRecord, SegregationRecord, AuditLog, HeatmapData, CollectionArea, Notification
 
 LETTER_MAX_BYTES = 5 * 1024 * 1024
@@ -237,6 +237,9 @@ class RequestSerializer(serializers.ModelSerializer):
             'name': obj.collection_area.name,
             # The trash report's site type starts from it.
             'water_body_type': obj.collection_area.water_body_type,
+            # 'pending': an unofficial area a barangay or NGO drew with its request; it becomes
+            # official (approved) when CENRO approves the request.
+            'status': obj.collection_area.status,
         }
 
     def validate(self, attrs):
@@ -251,6 +254,12 @@ class RequestSerializer(serializers.ModelSerializer):
         location = (attrs.get('location_name', getattr(current, 'location_name', '')) or '').strip()
         if 'location_name' in attrs:
             attrs['location_name'] = location
+        # An approved area, or an unofficial (pending) one that CENRO approves with the request;
+        # never one CENRO archived or one that was deleted.
+        if 'collection_area' in attrs and area is not None and (area.archived or area.status == 'declined'):
+            raise serializers.ValidationError(
+                {'collection_area': f'{area.name} was archived, so it can\'t be chosen. Choose another collection area.'}
+            )
         if cleanup_type == 'unsupported':
             if not location:
                 raise serializers.ValidationError({'location_name': 'Enter where the cleanup will take place.'})
@@ -406,6 +415,16 @@ class CollectionAreaSerializer(serializers.ModelSerializer):
         # land is allowed; the browser warns its creator (utils/coverage.js areaWater).
         if water.area_water(points, closed)['status'] == 'none':
             raise serializers.ValidationError({'points': water.NO_WATER})
+        # No two areas may take in the same water: checked against every area still in use,
+        # official or unofficial, in any barangay (areas may reach onto the water off theirs).
+        others = CollectionArea.objects.filter(archived=False).exclude(status='declined')
+        if area is not None:
+            others = others.exclude(pk=area.pk)
+        clash = overlap.overlapping_area(points, closed, others.only('pk', 'area_id', 'name', 'points', 'closed'))
+        if clash:
+            raise serializers.ValidationError({'points': (
+                f'It overlaps {clash.name} ({clash.area_id}). Collection areas can\'t overlap, so draw it beside that one.'
+            )})
         return attrs
 
     class Meta:

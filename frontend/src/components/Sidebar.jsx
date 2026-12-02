@@ -39,6 +39,7 @@ const navItems = {
     { to: '/barangay/areas', icon: MapPin, label: 'Collection Areas', hasAreaNotifications: true },
     { to: '/barangay/requests', icon: InboxIcon, label: 'Requests', hasNotifications: true, activeFor: /^\/barangay\/requests?(\/|$)/ },
     { to: '/barangay/heatmap', icon: Map, label: 'Bot Tracking' },
+    { to: '/barangay/reports', icon: FileText, label: 'Report Generation' },
     { to: '/barangay/utilities', icon: Wrench, label: 'Utilities' },
   ],
   ngo: [
@@ -46,6 +47,7 @@ const navItems = {
     { to: '/barangay/areas', icon: MapPin, label: 'Collection Areas', hasAreaNotifications: true },
     { to: '/barangay/requests', icon: InboxIcon, label: 'Requests', hasNotifications: true, activeFor: /^\/barangay\/requests?(\/|$)/ },
     { to: '/barangay/heatmap', icon: Map, label: 'Bot Tracking' },
+    { to: '/barangay/reports', icon: FileText, label: 'Report Generation' },
     { to: '/barangay/utilities', icon: Wrench, label: 'Utilities' },
   ],
 };

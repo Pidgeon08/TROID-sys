@@ -9,7 +9,8 @@ import { logAudit } from "../services/auditLog";
 import AreaConditionReport from "./AreaConditionReport";
 import { HeatmapLayer } from "./MapLayers";
 import { LEGEND_CLASSES } from "../constants/mapLayers";
-import { STATUS, changeText, heatOptionsFor, monthName, periodLabel, periodRange, statusLabel, statusSentence } from "../utils/areaReport";
+import { STATUS, changeText, monthName, periodLabel, periodRange, statusLabel, statusSentence } from "../utils/areaReport";
+import { AREA_HEAT, heatPoints, heatScaleText } from "../utils/heat";
 
 const TONE = {
   hot: { bar: "#e34948", pill: "bg-red-50 text-red-700" },
@@ -18,20 +19,23 @@ const TONE = {
 };
 const toneOf = (period) => TONE[(STATUS[period?.status] || STATUS.no_cleanups).tone];
 const fmt = (n, digits = 1) => Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: digits });
-const toPoints = (detections) => (detections || []).map((d) => [d.latitude, d.longitude, d.weight ?? 0.5]);
-
-/** The picked month's heat on the map, with the month before in gray beneath it while comparing. */
+/**
+ * The picked month's heat on the map, with the month before in gray beneath it while comparing.
+ * The heat is the items found per cleanup that month (as hotspots are decided: bags per cleanup),
+ * and both months share one scale, so the same colour means the same amount in either.
+ */
 export function AreaHistoryHeat({ history }) {
-  const now = useMemo(() => toPoints(history.nowHeat), [history.nowHeat]);
-  const before = useMemo(() => (history.compare ? toPoints(history.beforeHeat) : []), [history.compare, history.beforeHeat]);
-  const options = useMemo(
-    () => heatOptionsFor(history.nowHeat, history.compare ? history.beforeHeat : null),
-    [history.nowHeat, history.beforeHeat, history.compare]
+  const { nowHeat, beforeHeat, compare, selected, previous, setHeatScale } = history;
+  const now = useMemo(() => heatPoints(nowHeat, selected?.cleanups), [nowHeat, selected?.cleanups]);
+  const before = useMemo(
+    () => (compare ? heatPoints(beforeHeat, previous?.cleanups) : []),
+    [compare, beforeHeat, previous?.cleanups]
   );
+  const both = useMemo(() => [...now, ...before], [now, before]);
   return (
     <>
-      {before.length > 0 && <HeatmapLayer points={before} type="Past Hotspots" options={options} />}
-      {now.length > 0 && <HeatmapLayer points={now} type="Waste Density" options={options} />}
+      {before.length > 0 && <HeatmapLayer points={before} type="Past Hotspots" options={AREA_HEAT} scaleWith={both} />}
+      {now.length > 0 && <HeatmapLayer points={now} type="Waste Density" options={AREA_HEAT} scaleWith={both} onScale={setHeatScale} />}
     </>
   );
 }
@@ -190,6 +194,9 @@ export default function AreaHistoryOverlay({ history, currentUser, onClose }) {
             <span className="inline-flex items-center gap-1.5">{monthName(selected.month, "short")}: Low <span className={`h-1.5 w-14 rounded-full ${LEGEND_CLASSES["Waste Density"]}`} /> High</span>
             {comparing && (
               <span className="inline-flex items-center gap-1.5">{prevShort}: <span className={`h-1.5 w-14 rounded-full ${LEGEND_CLASSES["Past Hotspots"]}`} /></span>
+            )}
+            {history.nowHeat?.length > 0 && heatScaleText(history.heatScale, true) && (
+              <span>{heatScaleText(history.heatScale, true)}{comparing ? ", same scale for both months" : ""}</span>
             )}
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-sm" style={{ background: TONE.hot.bar }} /> Hotspot</span>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-sm" style={{ background: TONE.ok.bar }} /> Not a hotspot</span>

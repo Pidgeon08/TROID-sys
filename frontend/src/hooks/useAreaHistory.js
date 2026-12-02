@@ -55,6 +55,8 @@ export function useAreaHistory(area) {
   const nowHeat = selected ? heat[`${areaId}|${selected.month}`] : undefined;
   const beforeHeat = previous ? heat[`${areaId}|${previous.month}`] : undefined;
   const comparing = compare && Boolean(previous);
+  // What red stands for on the map's shared heat scale, for the legend (set by AreaHistoryHeat).
+  const [heatScale, setHeatScale] = useState(null);
   const coverage = useMemo(() => {
     if (!area || !isMeasurableArea(area)) return {};
     return {
@@ -77,5 +79,7 @@ export function useAreaHistory(area) {
     nowHeat,
     beforeHeat,
     coverage,
+    heatScale,
+    setHeatScale,
   };
 }

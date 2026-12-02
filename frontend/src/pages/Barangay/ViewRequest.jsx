@@ -21,6 +21,7 @@ import LetterAttachment from "../../components/LetterAttachment";
 import { AreaPreviewButton } from "../../components/AreaPreviewModal";
 import TrashReportForm from "../../components/TrashReportForm";
 import TrashReportSummary from "../../components/TrashReportSummary";
+import ResendRequestModal from "../../components/ResendRequestModal";
 import { classTotals } from "../../constants/trashReport";
 import { logAudit } from "../../services/auditLog";
 import { Card } from "../../components/ui/Card";
@@ -76,25 +77,17 @@ export default function BarangayViewRequest() {
     return () => { cancelled = true; };
   }, [id, live]);
 
-  const handleResend = async () => {
+  // Resending asks for a new preferred date and time first (ResendRequestModal).
+  const handleResent = (res, { date, time }) => {
     const waitingOn = AWAITING_DECISION[request.status];
-    if (!confirm(`Resend ${request.id}? The ${waitingOn} will be reminded that it's still waiting for their decision.`)) return;
-    setResending(true);
-    try {
-      const res = await api.resendRequest(request.id);
-      setRequest(mapRequest(res));
-      logAudit({
-        currentUser,
-        action: "Request resent",
-        module: "Requests",
-        details: `${request.id} resent to the ${waitingOn} after 20 days without a decision`,
-      });
-    } catch (err) {
-      console.error("Failed to resend request:", err);
-      alert(err.message || "Failed to resend the request. Please try again.");
-    } finally {
-      setResending(false);
-    }
+    setRequest(mapRequest(res));
+    setResending(false);
+    logAudit({
+      currentUser,
+      action: "Request resent",
+      module: "Requests",
+      details: `${request.id} resent to the ${waitingOn} after 20 days without a decision, for ${date} ${formatTime12h(time)}`,
+    });
   };
 
   const openTrashReport = () => setShowTrashReport(true);
@@ -259,6 +252,9 @@ export default function BarangayViewRequest() {
               <div className="mt-3 pt-3 border-t border-slate-100 text-sm">
                 <p className="text-xs text-slate-400 mb-0.5">Collection Area</p>
                 <AreaPreviewButton area={request.collectionArea} className="font-medium text-slate-800" openPath={`/barangay/areas?area=${encodeURIComponent(request.collectionArea.areaId)}`} />
+                {request.collectionArea.unofficial && (
+                  <p className="mt-1 text-[11px] text-amber-700">Unofficial area. It becomes an official collection area when CENRO approves this request.</p>
+                )}
               </div>
             )}
           </Card>
@@ -291,13 +287,20 @@ export default function BarangayViewRequest() {
               </div>
               {request.canResend && (
                 <button
-                  onClick={handleResend}
-                  disabled={resending}
-                  className="mt-4 w-full flex items-center justify-center gap-2 rounded-lg bg-[#1b4de4] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#153eb8] transition-colors disabled:opacity-50"
+                  onClick={() => setResending(true)}
+                  className="mt-4 w-full flex items-center justify-center gap-2 rounded-lg bg-[#1b4de4] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#153eb8] transition-colors"
                 >
                   <Send size={15} />
-                  {resending ? "Resending..." : "Resend Request"}
+                  Resend Request
                 </button>
+              )}
+              {resending && (
+                <ResendRequestModal
+                  request={request}
+                  waitingOn={AWAITING_DECISION[request.status]}
+                  onClose={() => setResending(false)}
+                  onResent={handleResent}
+                />
               )}
             </Card>
           )}

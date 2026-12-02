@@ -1,14 +1,15 @@
 // The condition report of a collection area: one hotspot period against the one before it,
 // generated from the area's history, with both periods' heatmaps side by side. It can be printed
 // or saved as a PDF from the browser's print dialog.
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { FileText, Printer, X } from "lucide-react";
 import AreaHeatMap from "./AreaHeatMap";
 import { LEGEND_CLASSES } from "../constants/mapLayers";
 import { waterBodyLabel } from "../constants/collectionAreas";
 import { shapeSize } from "../utils/collectionAreaInfo";
-import { buildAreaReport, heatOptionsFor, monthName, periodLabel, periodRange } from "../utils/areaReport";
+import { buildAreaReport, monthName, periodLabel, periodRange } from "../utils/areaReport";
+import { heatPoints, heatScaleText } from "../utils/heat";
 
 const CELL = "px-3 py-1.5 text-left";
 
@@ -19,7 +20,13 @@ function ChangeCell({ change, worse }) {
 
 export default function AreaConditionReport({ area, current, previous, currentHeat, previousHeat, coverage, preparedBy, onClose }) {
   const report = useMemo(() => buildAreaReport(current, previous, coverage), [current, previous, coverage]);
-  const heatOptions = useMemo(() => heatOptionsFor(currentHeat, previousHeat), [currentHeat, previousHeat]);
+  // Both maps show the items found per cleanup, on one scale worked out from both months together,
+  // so the same colour means the same amount of trash on either.
+  const sharedScale = useMemo(
+    () => [...heatPoints(currentHeat, current.cleanups), ...heatPoints(previousHeat, previous?.cleanups)],
+    [currentHeat, previousHeat, current.cleanups, previous?.cleanups]
+  );
+  const [heatScale, setHeatScale] = useState(null);
   const generated = new Date().toLocaleString("en-US", { month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   const water = [waterBodyLabel(area.waterBodyType), area.waterBodyName].filter(Boolean).join(" · ");
 
@@ -90,12 +97,19 @@ export default function AreaConditionReport({ area, current, previous, currentHe
 
           <section className="grid grid-cols-1 gap-4 break-inside-avoid sm:grid-cols-2">
             {[
-              { title: previous ? monthName(previous.month) : "The month before", detections: previousHeat },
-              { title: periodLabel(current), detections: currentHeat },
+              { title: previous ? monthName(previous.month) : "The month before", detections: previousHeat, cleanups: previous?.cleanups },
+              { title: periodLabel(current), detections: currentHeat, cleanups: current?.cleanups, current: true },
             ].map((m) => (
               <figure key={m.title} className="overflow-hidden rounded-xl border border-slate-200">
                 <div className="h-56">
-                  <AreaHeatMap area={area} detections={m.detections} heatOptions={heatOptions} interactive={false} />
+                  <AreaHeatMap
+                    area={area}
+                    detections={m.detections}
+                    perCleanups={m.cleanups}
+                    scaleWith={sharedScale}
+                    onScale={m.current ? setHeatScale : undefined}
+                    interactive={false}
+                  />
                 </div>
                 <figcaption className="flex items-center justify-between gap-2 border-t border-slate-100 px-3 py-2 text-xs">
                   <span className="font-semibold text-slate-700">{m.title}</span>
@@ -104,8 +118,9 @@ export default function AreaConditionReport({ area, current, previous, currentHe
               </figure>
             ))}
             <p className="flex items-center gap-2 text-[11px] text-slate-400 sm:col-span-2">
-              Where the robots found trash. Both maps use the same scale: Low
+              Where the robots found trash, per cleanup. Both maps use the same scale: Low
               <span className={`h-1.5 w-24 rounded-full ${LEGEND_CLASSES["Waste Density"]}`} /> High
+              {heatScaleText(heatScale, true) && <span>· {heatScaleText(heatScale, true)}</span>}
             </p>
           </section>
 
@@ -151,7 +166,7 @@ export default function AreaConditionReport({ area, current, previous, currentHe
                       <td className="py-1.5">{c.cls}</td>
                       <td className="py-1.5 text-right tabular-nums text-slate-500">{c.before.toLocaleString()}</td>
                       <td className="py-1.5 text-right font-semibold tabular-nums">{c.now.toLocaleString()}</td>
-                      <td className="py-1.5 pl-3 text-right text-xs tabular-nums text-slate-500">{c.change}</td>
+                      <td className={`py-1.5 pl-3 text-right text-xs font-semibold tabular-nums ${c.now > c.before ? "text-amber-700" : c.now < c.before ? "text-emerald-700" : "text-slate-500"}`}>{c.change}</td>
                     </tr>
                   ))}
                 </tbody>

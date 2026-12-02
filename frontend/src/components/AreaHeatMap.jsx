@@ -1,13 +1,14 @@
 // One collection area on a map with the heatmap of what the robots found there in a period, and
-// optionally a second period's heat in gray beneath it. Used by the area's condition report.
+// optionally a second period's heat in gray beneath it. Used by the area's condition report: there
+// `perCleanups` makes the heat the items per cleanup, and `scaleWith` (both periods' points) gives
+// its two maps one scale.
 import { useEffect, useMemo } from "react";
 import { MapContainer, Polygon, Polyline, TileLayer, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_ATTRIBUTION, TILE_URL } from "../services/mapTiles";
 import { HeatmapLayer } from "./MapLayers";
 import { WaterwaysLayer } from "./AreaDrawing";
-
-const toPoints = (detections) => (detections || []).map((d) => [d.latitude, d.longitude, d.weight ?? 0.5]);
+import { AREA_HEAT, heatPoints } from "../utils/heat";
 
 function FitArea({ points }) {
   const map = useMap();
@@ -21,9 +22,12 @@ function FitArea({ points }) {
   return null;
 }
 
-export default function AreaHeatMap({ area, detections, before, heatOptions, interactive = true, className = "h-full w-full", showWater = false }) {
-  const now = useMemo(() => toPoints(detections), [detections]);
-  const past = useMemo(() => toPoints(before), [before]);
+export default function AreaHeatMap({
+  area, detections, before, perCleanups = 1, beforePerCleanups = 1, scaleWith, onScale,
+  interactive = true, className = "h-full w-full", showWater = false,
+}) {
+  const now = useMemo(() => heatPoints(detections, perCleanups), [detections, perCleanups]);
+  const past = useMemo(() => heatPoints(before, beforePerCleanups), [before, beforePerCleanups]);
   const points = area?.points || [];
   const color = area?.color || "#1b4de4";
   const shapeOptions = { color, weight: 3, fillColor: color, fillOpacity: 0.05 };
@@ -43,8 +47,8 @@ export default function AreaHeatMap({ area, detections, before, heatOptions, int
       {area && (area.closed === false
         ? <Polyline positions={points} pathOptions={shapeOptions} />
         : <Polygon positions={points} pathOptions={shapeOptions} />)}
-      {past.length > 0 && <HeatmapLayer points={past} type="Past Hotspots" options={heatOptions} />}
-      {now.length > 0 && <HeatmapLayer points={now} type="Waste Density" options={heatOptions} />}
+      {past.length > 0 && <HeatmapLayer points={past} type="Past Hotspots" options={AREA_HEAT} scaleWith={scaleWith} />}
+      {now.length > 0 && <HeatmapLayer points={now} type="Waste Density" options={AREA_HEAT} scaleWith={scaleWith} onScale={onScale} />}
       <FitArea points={points} />
     </MapContainer>
   );

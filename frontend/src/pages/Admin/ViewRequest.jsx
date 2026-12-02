@@ -461,6 +461,9 @@ export default function ViewRequest({ id: propId, onClose }) {
               <div className="mt-3 pt-3 border-t border-slate-100 text-sm">
                 <p className="text-xs text-slate-400 mb-0.5">Collection Area</p>
                 <AreaPreviewButton area={request.collectionArea} className="font-medium text-slate-800" openPath={`/admin/collection-areas?area=${encodeURIComponent(request.collectionArea.areaId)}`} />
+                {request.collectionArea.unofficial && (
+                  <p className="mt-1 text-[11px] text-amber-700">Unofficial area, drawn with this request. Approving the request makes it an official collection area.</p>
+                )}
               </div>
             )}
           </Card>

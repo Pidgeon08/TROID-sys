@@ -11,6 +11,7 @@ import { HeatmapLayer, PathLayer } from './MapLayers';
 import { BarangayOutline } from './AreaDrawing';
 import { LEGEND_CLASSES, MAP_LAYERS, PATHING, PATH_COLORS, PATH_START } from '../constants/mapLayers';
 import { LIVE, useLiveVersion } from '../hooks/useLiveUpdates';
+import { heatPoints as toHeatPoints, heatScaleText } from '../utils/heat';
 
 const SAN_FERNANDO_CENTER = [16.6195, 120.314];
 const PERIODS = [
@@ -57,7 +58,9 @@ export default function HotspotsCard({ title, barangay, moreTo, className = '', 
     return () => { cancelled = true; };
   }, [query, live]);
 
-  const heatPoints = useMemo(() => reports.map((r) => [r.latitude, r.longitude, r.weight ?? 0.5]), [reports]);
+  const heatPoints = useMemo(() => toHeatPoints(reports), [reports]);
+  // What red stands for at the map's scale, for the legend.
+  const [scale, setScale] = useState(null);
 
   const items = reports.reduce((sum, r) => sum + (r.trash_count || 0), 0);
 
@@ -114,7 +117,7 @@ export default function HotspotsCard({ title, barangay, moreTo, className = '', 
         >
           <TileLayer url={TILE_URL} attribution={TILE_ATTRIBUTION} />
           {barangay && <BarangayOutline barangay={barangay} />}
-          {layer === PATHING ? <PathLayer reports={reports} /> : <HeatmapLayer points={heatPoints} type={layer} />}
+          {layer === PATHING ? <PathLayer reports={reports} /> : <HeatmapLayer points={heatPoints} type={layer} onScale={setScale} />}
         </MapContainer>
         {!loading && (failed || reports.length === 0) && (
           <div className="absolute inset-x-0 top-3 z-[400] flex justify-center pointer-events-none">
@@ -139,10 +142,15 @@ export default function HotspotsCard({ title, barangay, moreTo, className = '', 
           <span>One colour per cleanup; gray points have no request</span>
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-4">
-          <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Low</span>
-          <div className={`flex-1 h-2 rounded-full ${LEGEND_CLASSES[layer] || LEGEND_CLASSES['Waste Density']}`} />
-          <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">High</span>
+        <div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Low</span>
+            <div className={`flex-1 h-2 rounded-full ${LEGEND_CLASSES[layer] || LEGEND_CLASSES['Waste Density']}`} />
+            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">High</span>
+          </div>
+          {heatPoints.length > 0 && heatScaleText(scale) && (
+            <p className="mt-1 text-center text-[11px] text-slate-400">{heatScaleText(scale)}, at this zoom</p>
+          )}
         </div>
       )}
     </div>

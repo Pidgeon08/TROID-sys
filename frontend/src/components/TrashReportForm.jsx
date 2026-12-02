@@ -59,6 +59,8 @@ export default function TrashReportForm({ request, onClose, onFiled }) {
   const [weight, setWeight] = useState("");
   const [recyclable, setRecyclable] = useState("");
   const [nonUsable, setNonUsable] = useState("");
+  // Which part of the weight was typed last; the other is worked out from the total.
+  const [typedPart, setTypedPart] = useState(null);
   const [animals, setAnimals] = useState([]);
   const [peculiar, setPeculiar] = useState("");
   const [notes, setNotes] = useState("");
@@ -78,11 +80,48 @@ export default function TrashReportForm({ request, onClose, onFiled }) {
   const classCount = (group) => group.items.reduce((sum, item) => sum + (Number(items[item]) || 0), 0);
   const totalItems = Object.values(items).reduce((sum, v) => sum + (Number(v) || 0), 0);
   const troidTotal = troidCount ? Object.values(troidCount).reduce((sum, n) => sum + n, 0) : null;
+  // The total is recyclable + non-usable: typing one part fills in the other (total − part), and
+  // changing the total updates the part that wasn't typed. Nothing is filled in while the total
+  // is blank or the typed part is more than it.
+  const remainder = (total, part) => {
+    if (total === "" || part === "") return null;
+    const rest = Math.round((Number(total) - Number(part)) * 100) / 100;
+    return rest >= 0 ? String(rest) : null;
+  };
+  const fillOtherPart = (total, part, typed) => {
+    const rest = remainder(total, part);
+    if (rest === null) return;
+    if (typed === "recyclable") setNonUsable(rest);
+    else setRecyclable(rest);
+  };
+  const changeWeight = (value) => {
+    setWeight(value);
+    if (typedPart === "recyclable") fillOtherPart(value, recyclable, "recyclable");
+    else if (typedPart === "nonUsable") fillOtherPart(value, nonUsable, "nonUsable");
+  };
+  const changeRecyclable = (value) => {
+    setRecyclable(value);
+    setTypedPart("recyclable");
+    fillOtherPart(weight, value, "recyclable");
+  };
+  const changeNonUsable = (value) => {
+    setNonUsable(value);
+    setTypedPart("nonUsable");
+    fillOtherPart(weight, value, "nonUsable");
+  };
+  const partsTooBig = weight !== "" && (Number(recyclable) > Number(weight) || Number(nonUsable) > Number(weight));
+  const partsDontAddUp = weight !== "" && recyclable !== "" && nonUsable !== ""
+    && Math.abs(Number(recyclable) + Number(nonUsable) - Number(weight)) > 0.01;
+
   const updateAnimal = (index, field, value) =>
     setAnimals((prev) => prev.map((a, i) => (i === index ? { ...a, [field]: value } : a)));
 
   const submit = async (e) => {
     e.preventDefault();
+    if (partsTooBig || partsDontAddUp) {
+      setError("Recyclable and non-usable must add up to the total weight.");
+      return;
+    }
     const report = {
       site_type: siteType,
       people_count: Number(people),
@@ -209,10 +248,23 @@ export default function TrashReportForm({ request, onClose, onFiled }) {
           <Section title="Totals">
             <div className="grid grid-cols-2 gap-3">
               <NumberField label="Bags filled" value={bags} onChange={setBags} required />
-              <NumberField label="Total weight (kg)" value={weight} onChange={setWeight} required step="0.1" />
-              <NumberField label="Recyclable (kg)" value={recyclable} onChange={setRecyclable} required step="0.1" />
-              <NumberField label="Non-usable (kg)" value={nonUsable} onChange={setNonUsable} required step="0.1" />
+              <NumberField label="Total weight (kg)" value={weight} onChange={changeWeight} required step="0.01" />
+              <NumberField label="Recyclable (kg)" value={recyclable} onChange={changeRecyclable} required step="0.01" />
+              <NumberField label="Non-usable (kg)" value={nonUsable} onChange={changeNonUsable} required step="0.01" />
             </div>
+            {partsTooBig ? (
+              <p role="alert" className="text-xs font-medium text-red-600">
+                Recyclable and non-usable can&apos;t be more than the total weight ({weight} kg).
+              </p>
+            ) : partsDontAddUp ? (
+              <p role="alert" className="text-xs font-medium text-red-600">
+                Recyclable and non-usable must add up to the total weight ({weight} kg).
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Enter the total, then either recyclable or non-usable: the other is worked out for you.
+              </p>
+            )}
           </Section>
 
           <Section

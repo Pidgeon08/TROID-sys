@@ -1,5 +1,5 @@
 import { useMemo, useState, useEffect } from "react";
-import { useNavigate, useOutletContext } from "react-router-dom";
+import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { Eye, Trash2, Plus, FileText, Clock, CheckCircle2, Signature, Archive, GitMerge } from "lucide-react";
 import { formatDate, formatTime12h, mapRequest } from "../../constants/requests";
 import { useRequests } from "../../hooks/useRequests";
@@ -16,7 +16,8 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import api from "../../services/api";
 import { useUnreadNotifications } from "../../hooks/useUnreadNotifications";
 import { UnreadDot } from "../../components/ui/UnreadDot";
-import { LIVE, useLiveVersion } from "../../hooks/useLiveUpdates";
+import { LIVE, checkLiveNow, useLiveVersion } from "../../hooks/useLiveUpdates";
+import RequestForm from "../Barangay/RequestForm";
 
 const DEFAULT_PAGE_SIZE = 5;
 
@@ -24,7 +25,13 @@ export default function Requests({ userRole = "admin" }) {
   const navigate = useNavigate();
   const { currentUser } = useOutletContext() || {};
   const unreadRequestIds = new Set(useUnreadNotifications(currentUser?.id).map((n) => n.request_id));
-  const { loading, requests, counts, setRequests, scheduledRequestIds } = useRequests(userRole);
+  const { loading, requests, counts, setRequests, scheduledRequestIds, reload } = useRequests(userRole);
+  // The Send Request form, as a dialog over this page (?new=1 opens it, e.g. from the old form link).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [formOpen, setFormOpen] = useState(() => searchParams.get("new") === "1");
+  useEffect(() => {
+    if (searchParams.get("new") === "1") setSearchParams((p) => { p.delete("new"); return p; }, { replace: true });
+  }, [searchParams, setSearchParams]);
   const { filters, update, clear } = useRequestFilters();
   const [currentPage, setCurrentPage] = useState(1);
   // How many requests a page shows; each browser remembers its choice.
@@ -115,7 +122,7 @@ export default function Requests({ userRole = "admin" }) {
         <div className="flex items-center gap-2.5">
           <NotificationBell currentUser={currentUser} userType="admin" />
           <button
-            onClick={() => navigate("/admin/request/send-request")}
+            onClick={() => setFormOpen(true)}
             className="flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
             <Plus size={15} />
@@ -271,6 +278,19 @@ export default function Requests({ userRole = "admin" }) {
           />
         )}
       </Card>
+      {formOpen && (
+        <RequestForm
+          currentUser={currentUser}
+          forCenro
+          onClose={() => setFormOpen(false)}
+          onSubmitted={() => {
+            setFormOpen(false);
+            // Show the new request straight away, without waiting for the next live update.
+            reload();
+            checkLiveNow();
+          }}
+        />
+      )}
     </div>
   );
 }

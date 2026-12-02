@@ -9,6 +9,8 @@ export function useRequests(userRole = 'admin') {
   const [loading, setLoading] = useState(true);
   // Loaded again whenever a request or a booking changes anywhere.
   const live = useLiveVersion('requests', 'schedules');
+  // Bumped by reload(), e.g. right after this page sends a request.
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -34,7 +36,7 @@ export function useRequests(userRole = 'admin') {
     }
     fetchRequests();
     return () => { cancelled = true; };
-  }, [live]);
+  }, [live, reloadKey]);
 
   const counts = useMemo(() => {
     if (userRole === 'mayorsoffice') {
@@ -58,6 +60,7 @@ export function useRequests(userRole = 'admin') {
   return {
     requests,
     setRequests,
+    reload: () => setReloadKey((k) => k + 1),
     loading,
     counts,
     scheduledRequestIds,

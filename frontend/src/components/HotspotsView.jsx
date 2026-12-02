@@ -10,6 +10,7 @@ import api from "../services/api";
 import { TILE_ATTRIBUTION, TILE_URL } from "../services/mapTiles";
 import { BarangayOutline } from "./AreaDrawing";
 import { HeatmapLayer } from "./MapLayers";
+import { heatPoints } from "../utils/heat";
 import { LEGEND_CLASSES } from "../constants/mapLayers";
 import { barangayBounds } from "../utils/barangayBoundaries";
 import { LIVE, useLiveVersion } from "../hooks/useLiveUpdates";
@@ -56,7 +57,7 @@ function windowKey(month, barangay) {
 /** The heatmap points (what TROID found) of cleanups sent to these areas ("CA-0001,CA-0002"). */
 function heatFor(detections, areaIds) {
   const ids = new Set(areaIds.split(","));
-  return (detections || []).filter((d) => ids.has(d.collection_area)).map((d) => [d.latitude, d.longitude, d.weight ?? 0.5]);
+  return heatPoints((detections || []).filter((d) => ids.has(d.collection_area)));
 }
 
 /** That heatmap on the map: the heatmap's own colours (Waste Density) for this month's, gray ("Past Hotspots") for former ones. */

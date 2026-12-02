@@ -3,12 +3,6 @@
 // Builds the comparison table and the findings written out in words.
 import { TROID_CLASSES } from "../constants/trashReport";
 
-/** One heat scale for every period on show, so the same colour means the same amount of trash. */
-export function heatOptionsFor(...periods) {
-  const most = Math.max(1, ...periods.map((d) => (d || []).length));
-  return { radius: 22, blur: 18, max: Math.max(1, most / 25) };
-}
-
 export const monthName = (month, style = "long") =>
   new Date(`${month}-01T00:00:00`).toLocaleDateString("en-US", { month: style, year: "numeric" });
 
@@ -86,12 +80,12 @@ export function buildAreaReport(current, previous, coverage = {}) {
     row("Bags per cleanup", prev.average_bags, current.average_bags, { upIsWorse: true }),
     row("Cleanups finished", prev.cleanups, current.cleanups),
     row("  with a TROID robot", prev.troid_cleanups, current.troid_cleanups),
-    row("Bags collected", prev.bags, current.bags),
-    row("Weight collected", prev.weight_kg, current.weight_kg, { unit: " kg" }),
-    row("  recyclable", prev.recyclable_kg, current.recyclable_kg, { unit: " kg" }),
-    row("  non-usable", prev.non_usable_kg, current.non_usable_kg, { unit: " kg" }),
-    row("Pieces counted", sumValues(prev.classes), sumValues(current.classes)),
-    row("Items the robots detected", prev.detected_items, current.detected_items),
+    row("Bags collected", prev.bags, current.bags, { upIsWorse: true }),
+    row("Weight collected", prev.weight_kg, current.weight_kg, { unit: " kg", upIsWorse: true }),
+    row("  recyclable", prev.recyclable_kg, current.recyclable_kg, { unit: " kg", upIsWorse: true }),
+    row("  non-usable", prev.non_usable_kg, current.non_usable_kg, { unit: " kg", upIsWorse: true }),
+    row("Pieces counted", sumValues(prev.classes), sumValues(current.classes), { upIsWorse: true }),
+    row("Items the robots detected", prev.detected_items, current.detected_items, { upIsWorse: true }),
     row("Waterway covered by the robots", covBefore, covNow, { unit: "%", upIsWorse: false }),
     row("People who worked", prev.people, current.people),
     row("Hours worked", prev.hours, current.hours, { unit: " h" }),

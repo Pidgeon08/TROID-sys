@@ -1,5 +1,5 @@
 // CENRO's dashboard: this month so far against the same dates last month, citywide. Every KPI and
-// chart opens the Reports page on the same figures. On wide screens it fits the window without
+// chart opens the requests report (Reports) on the same dates. On wide screens it fits the window without
 // scrolling: the KPIs, then the hotspots map, the charts (one card, a tab each) and the side panels.
 import { AlertTriangle, Inbox, Scale, Ship, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -67,11 +67,11 @@ const Dashboard = () => {
       {/* KPIs: this month so far against the same dates last month */}
       <div className="mb-4 grid shrink-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard icon={Trash2} tint="bg-blue-50 text-blue-600" label="Bags Collected" value={now.bags} unit="bags"
-          previous={before.bags} change={change.bags} comparedLabel="last month" to={link('bags')} />
+          previous={before.bags} change={change.bags} lowerIsBetter comparedLabel="last month" to={link('bags')} />
         <KpiCard icon={Ship} tint="bg-emerald-50 text-emerald-600" label="Cleanups Finished" value={now.drives}
           previous={before.drives} change={change.drives} comparedLabel="last month" to={link('cleanups')} />
         <KpiCard icon={Scale} tint="bg-violet-50 text-violet-600" label="Weight Collected" value={now.weightKg} unit="kg"
-          previous={before.weightKg} change={change.weightKg} comparedLabel="last month" to={link('comparison')} />
+          previous={before.weightKg} change={change.weightKg} lowerIsBetter comparedLabel="last month" to={link('comparison')} />
         <KpiCard icon={Inbox} tint="bg-amber-50 text-amber-600" label="Requests Received" value={received.now}
           previous={received.before} change={received.change} comparedLabel="last month"
           to="/admin/requests?range=thisMonth" hint="Open this month's requests" />

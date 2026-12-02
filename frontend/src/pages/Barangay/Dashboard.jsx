@@ -73,6 +73,7 @@ const Dashboard = ({ currentUser: userProp }) => {
         currentUser={currentUser}
         userType={role}
         period={barangay ? summary.period : null}
+        reportsPath="/barangay/reports"
       />
 
       {!barangay && (
@@ -84,11 +85,11 @@ const Dashboard = ({ currentUser: userProp }) => {
       {barangay && (
         <div className="mb-4 grid shrink-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <KpiCard icon={Trash2} tint="bg-blue-50 text-blue-600" label="Bags Collected" value={now.bags} unit="bags"
-            previous={before.bags} change={change.bags} comparedLabel="last month" />
+            previous={before.bags} change={change.bags} lowerIsBetter comparedLabel="last month" />
           <KpiCard icon={Ship} tint="bg-emerald-50 text-emerald-600" label="Cleanups Finished" value={now.drives}
             previous={before.drives} change={change.drives} comparedLabel="last month" />
           <KpiCard icon={Scale} tint="bg-violet-50 text-violet-600" label="Weight Collected" value={now.weightKg} unit="kg"
-            previous={before.weightKg} change={change.weightKg} comparedLabel="last month" />
+            previous={before.weightKg} change={change.weightKg} lowerIsBetter comparedLabel="last month" />
           <KpiCard icon={Inbox} tint="bg-amber-50 text-amber-600" label="Requests Sent" value={received.now}
             previous={received.before} change={received.change} comparedLabel="last month"
             to="/barangay/requests?range=thisMonth" hint="Open this month's requests" />

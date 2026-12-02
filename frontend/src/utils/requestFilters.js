@@ -277,3 +277,14 @@ export function activeFilterChips(filters, options) {
   if (filters.merge) chips.push({ key: "merge", label: MERGE_OPTIONS[filters.merge] || "Mergeable", clear: { merge: "" } });
   return chips;
 }
+
+/**
+ * The dates a merged cleanup can be on, from the preferred dates its requests asked for (any
+ * without one are left out): the date when they all agree, the later of two, and with three or
+ * more, any of the dates in between (not the earliest or the latest). The server checks the same
+ * (views.merged_date_choices).
+ */
+export function mergedDateChoices(requests) {
+  const days = [...new Set(requests.map((r) => (r.preferredDate || "").trim()).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+  return days.length <= 2 ? days.slice(-1) : days.slice(1, -1);
+}

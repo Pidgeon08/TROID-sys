@@ -16,7 +16,6 @@ const UserManagement = lazy(() => import('./pages/Admin/UserManagement'));
 const OperatorManagement = lazy(() => import('./pages/Admin/OperatorManagement'));
 const Requests = lazy(() => import('./pages/Admin/Requests'));
 const ViewRequest = lazy(() => import('./pages/Admin/ViewRequest'));
-const SendRequest = lazy(() => import('./pages/Admin/request/SendRequest'));
 const CityHallDashboard = lazy(() => import('./pages/CityHall/Dashboard'));
 const CityHallRequests = lazy(() => import('./pages/CityHall/Requests'));
 const CityHallViewRequest = lazy(() => import('./pages/CityHall/ViewRequest'));
@@ -29,7 +28,6 @@ const AuditLogs = lazy(() => import('./pages/Admin/AuditLogs'));
 const TaskStatusUpdates = lazy(() => import('./pages/Admin/TaskStatusUpdates'));
 const Utilities = lazy(() => import('./pages/Admin/Utilities'));
 const BarangayDashboard = lazy(() => import('./pages/Barangay/Dashboard'));
-const BarangayRequestForm = lazy(() => import('./pages/Barangay/RequestForm'));
 const BarangayHeatmap = lazy(() => import('./pages/Barangay/Heatmap'));
 const BarangayRequests = lazy(() => import('./pages/Barangay/Requests'));
 const BarangayViewRequest = lazy(() => import('./pages/Barangay/ViewRequest'));
@@ -153,7 +151,7 @@ function App() {
             <Route path="/admin/reports/send-report" element={<SendReport />} />
             <Route path="/admin/requests" element={<Requests userRole="admin" />} />
             <Route path="/admin/requests/:id" element={<ViewRequest />} />
-            <Route path="/admin/request/send-request" element={<SendRequest />} />
+            <Route path="/admin/request/send-request" element={<Navigate to="/admin/requests?new=1" replace />} />
             <Route path="/admin/deployment" element={<DeploymentSchedule />} />
             <Route path="/admin/collection-areas" element={<CollectionAreas />} />
             <Route path="/admin/heatmap" element={<HeatmapView />} />
@@ -178,13 +176,14 @@ function App() {
           {/* BARANGAY ROUTES (also used by NGO — same feature set) */}
           <Route element={<ProtectedRoute isAuthenticated={isAuthenticated} userRole={userType} allowedRoles={['barangay', 'ngo']} />}>
             <Route path="/barangay/dashboard" element={<BarangayDashboard currentUser={currentUser} />} />
-            <Route path="/barangay/request" element={<BarangayRequestForm currentUser={currentUser} />} />
+            <Route path="/barangay/request" element={<Navigate to="/barangay/requests?new=1" replace />} />
             <Route path="/barangay/heatmap" element={<BarangayHeatmap currentUser={currentUser} />} />
             <Route path="/barangay/segregation" element={<SegregationForm />} />
             <Route path="/barangay/requests" element={<BarangayRequests currentUser={currentUser} />} />
             <Route path="/barangay/requests/:id" element={<BarangayViewRequest />} />
             <Route path="/barangay/areas" element={<BarangayAreas />} />
             <Route path="/barangay/settings" element={<Settings />} />
+            <Route path="/barangay/reports" element={<Reports side="barangay" />} />
             <Route path="/barangay/utilities" element={<Utilities />} />
           </Route>
 

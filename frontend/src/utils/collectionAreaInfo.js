@@ -59,3 +59,9 @@ export function priorityText(p) {
     default: return `No cleanups in the last ${p.window_days} days (${avg(p.previous.average)} the month before).`;
   }
 }
+
+/** The server's reason, without the field name it is filed under. */
+export function serverReason(err, fallback) {
+  const message = (err?.message || "").replace(/^\w+: /, "");
+  return message && !message.startsWith("API error") ? message : fallback;
+}

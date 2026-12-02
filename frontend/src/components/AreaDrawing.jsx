@@ -1,10 +1,11 @@
 // Drawing a collection area on a Leaflet map, kept inside the chosen barangay of San Fernando.
-// Used by the Barangay/NGO Collection Areas page and CENRO's Collection Areas page.
+// Used by the Collection Areas pages (Barangay/NGO and CENRO) and the request form's Add Area dialog.
 import { useEffect } from "react";
 import { Polygon, Polyline, CircleMarker, Marker, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import { barangayBounds, barangayRing } from "../utils/barangayBoundaries";
 import { WATER_POLYGONS } from "../utils/water";
+import { formatArea, formatDistance } from "../utils/coverage";
 
 // The shape itself is held by hooks/useAreaDraft.
 const START_NODE_COLOR = "#1b4de4";
@@ -160,5 +161,45 @@ export function AreaDraftLayers({ draft, barangay, color }) {
         );
       })}
     </>
+  );
+}
+
+/** How much of the shape being drawn is waterway: none blocks saving, mostly land is a warning. */
+export function WaterNote({ water }) {
+  const size = water.unit === "m" ? formatDistance : formatArea;
+  const pct = water.size ? Math.round((water.water / water.size) * 100) : 0;
+  const what = water.unit === "m" ? "line" : "area";
+  if (water.status === "none") {
+    return (
+      <p className="rounded-md border border-red-100 bg-red-50 px-2.5 py-2 text-red-700" role="alert">
+        No mapped waterway {water.unit === "m" ? "along" : "inside"} this {what}. TROID only cleans the water, so draw it over a river, creek,
+        canal or pond (blue on the map). It can&apos;t be saved until it takes some in.
+      </p>
+    );
+  }
+  if (water.status === "mostlyLand") {
+    return (
+      <p className="rounded-md border border-amber-100 bg-amber-50 px-2.5 py-2 text-amber-800" role="alert">
+        Mostly land: only {pct}% of this {what} is waterway ({size(water.water)} of {size(water.size)}). TROID only cleans the water, so
+        keep the {what} close to it. You can still save it.
+      </p>
+    );
+  }
+  return (
+    <p className="flex items-center justify-between gap-2">
+      <span>Waterway {water.unit === "m" ? "along it" : "inside"}</span>
+      <span className="font-semibold text-sky-700">{size(water.water)} of {size(water.size)} ({pct}%)</span>
+    </p>
+  );
+}
+
+/** The area the shape being drawn overlaps: it can't be saved until it no longer does. */
+export function OverlapNote({ area }) {
+  const id = area.area_id || area.id;
+  return (
+    <p className="rounded-md border border-red-100 bg-red-50 px-2.5 py-2 text-red-700" role="alert">
+      Overlaps {area.name}{id ? ` (${id})` : ""}. Collection areas can&apos;t overlap, so draw it beside that one. It can&apos;t be
+      saved until it no longer overlaps.
+    </p>
   );
 }

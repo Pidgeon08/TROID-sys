@@ -874,7 +874,9 @@ def get_heatmap_data(request):
         classes = class_counts(d.categories)
         if category in TROID_CLASSES and not classes.get(category):
             continue
-        weight = min(d.trash_count * 0.2, 1.0)
+        # Its heat is the items it found, uncapped, so a big pile shows as bigger than a few pieces;
+        # the map scales the heat to what is shown (frontend MapLayers.heatScale).
+        weight = float(d.trash_count or 0)
         data.append({
             'id': d.id,
             'latitude': d.latitude,
@@ -1281,6 +1283,25 @@ class OperatorViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
         return response
 
 
+def merged_date_choices(requests):
+    """The dates a merged cleanup can be on, from the preferred dates its requests asked for
+    (YYYY-MM-DD; any without one are left out): the date when they all agree, the later of two,
+    and with three or more, any of the dates in between (not the earliest or the latest).
+    frontend/src/utils/requestFilters.js mergedDateChoices does the same in the browser."""
+    days = set()
+    for req in requests:
+        day = (req.preferred_date or '').strip()
+        try:
+            if parse_date(day):
+                days.add(day)
+        except ValueError:
+            pass
+    days = sorted(days)
+    if len(days) <= 2:
+        return days[-1:]
+    return days[1:-1]
+
+
 class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
     queryset = Request.objects.all()
     serializer_class = RequestSerializer
@@ -1291,7 +1312,6 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
         'unpark': ADMIN + MAYOR,
         'submit_trash_report': ADMIN + REQUESTERS,
         'troid_count': ADMIN + REQUESTERS,
-        'post_cleanup_comparison': ADMIN + REQUESTERS,
         'redirect_area': ADMIN,
         'merge': ADMIN,
         'unmerge': ADMIN,
@@ -1321,6 +1341,11 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
         letter_serializer = LetterUploadSerializer(data=request.data['letter'])
         letter_serializer.is_valid(raise_exception=True)
         letter = letter_serializer.validated_data
+        # At least one photo of the area, so CENRO can see what is there before approving.
+        if not isinstance(photos_data, list) or not any(
+            isinstance(p, dict) and isinstance(p.get('image_data'), str) and p['image_data'].strip() for p in photos_data
+        ):
+            return Response({'photos': ['Attach at least one photo of the area.']}, status=status.HTTP_400_BAD_REQUEST)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         request_obj = serializer.save(
@@ -1329,8 +1354,8 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
             letter_content_type=letter['content_type'],
         )
         LetterFile.objects.create(request=request_obj, data=letter['data'])
-        if isinstance(photos_data, list):
-            for idx, photo in enumerate(photos_data):
+        for idx, photo in enumerate(photos_data):
+            if isinstance(photo, dict) and isinstance(photo.get('image_data'), str) and photo['image_data'].strip():
                 Photo.objects.create(
                     request=request_obj,
                     label=photo.get('label') or '',
@@ -1380,16 +1405,38 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
         req = self.get_object()
         if req.status != 'pending_admin_approval':
             return Response({'error': 'Request is not pending admin approval'}, status=status.HTTP_400_BAD_REQUEST)
-        req.status = 'approved'
-        req.save()
-        StatusHistory.objects.create(
-            request=req,
-            label='Approved by Admin',
-            date=timezone.now(),
-            actor=request.user.name if hasattr(request, 'user') and hasattr(request.user, 'name') else 'Admin',
-            role='Admin',
-            state='current'
-        )
+        area = req.collection_area
+        if area is not None and (area.archived or area.status == 'declined'):
+            return Response(
+                {'error': f'Its collection area, {area.name} ({area.area_id}), was archived. Change the request\'s area before approving it.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        actor = request.user.name if hasattr(request, 'user') and hasattr(request.user, 'name') else 'Admin'
+        with transaction.atomic():
+            req.status = 'approved'
+            req.save()
+            StatusHistory.objects.create(
+                request=req,
+                label='Approved by Admin',
+                date=timezone.now(),
+                actor=actor,
+                role='Admin',
+                state='current'
+            )
+            # An unofficial area drawn with the request becomes official with it.
+            approved_area = area is not None and area.status == 'pending'
+            if approved_area:
+                area.status = 'approved'
+                area.reviewed_by = actor
+                area.date_reviewed = timezone.now()
+                area.save()
+        if approved_area:
+            notify_area_update(
+                area, 'area_approved', 'Your collection area has been approved',
+                f'CENRO approved {area.name} ({area.area_id}) with request {req.request_id}. It is now an official '
+                'collection area and can be chosen for other TROID-supported requests.',
+                barangay_accounts(area.barangay),
+            )
         notify_request_update(
             req,
             'approved',
@@ -1544,85 +1591,6 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
             'total': sum(counts.values()),
         })
 
-    @action(detail=False, methods=['get'], url_path='post-cleanup-comparison')
-    def post_cleanup_comparison(self, request):
-        """For each finished cleanup drive, compare what TROID counted against the filed
-        trash report. Cleanups from before the robot's counts were recorded have no
-        detections: for those the old report and CENRO's verified figures are compared.
-        Unsupported cleanups have no bot involved, so the report is just the user's count,
-        and only TROID-supported drives carry a collection area to compare coverage with.
-        Barangay and NGO accounts only get their own barangay's drives."""
-        reqs = Request.objects.filter(
-            archived=False, status='completed'
-        ).exclude(trash_categories={}).select_related('collection_area', 'bot_id').prefetch_related('detection_events')
-        if getattr(request.user, 'role', None) in REQUESTERS:
-            barangay = own_barangay(request.user)
-            if not barangay:
-                return Response([])
-            reqs = reqs.filter(barangay__iexact=barangay)
-
-        results = []
-        for req in reqs:
-            events = sorted(req.detection_events.all(), key=lambda e: e.timestamp)
-            # A drive the robot reported from was TROID-supported, whatever the request says.
-            cleanup_type = 'troid_supported' if events else req.cleanup_type
-            counted = troid_counts(events)
-            if counted:
-                troid_categories = counted
-                user_categories = req.trash_categories or {}
-            elif cleanup_type == 'troid_supported':
-                troid_categories = req.trash_categories or {}
-                user_categories = req.verified_categories or {}
-            else:
-                troid_categories = {}
-                user_categories = req.trash_categories or {}
-
-            latitude = longitude = None
-            if req.bot_id and req.bot_id.last_latitude and req.bot_id.last_longitude:
-                latitude = req.bot_id.last_latitude
-                longitude = req.bot_id.last_longitude
-
-            collection_area = None
-            if req.collection_area and cleanup_type == 'troid_supported':
-                collection_area = {
-                    'id': req.collection_area.id,
-                    'area_id': req.collection_area.area_id,
-                    'name': req.collection_area.name,
-                    'points': req.collection_area.points,
-                    'closed': req.collection_area.closed,
-                    'color': req.collection_area.color,
-                }
-
-            results.append({
-                'request_id': req.request_id,
-                'barangay': req.barangay or req.location_name,
-                'status': req.status,
-                'cleanup_type': cleanup_type,
-                'date_submitted': req.date_submitted,
-                'latitude': latitude,
-                'longitude': longitude,
-                'troid_categories': troid_categories,
-                'troid_total': sum(troid_categories.values()),
-                'user_categories': user_categories,
-                'user_total': sum(user_categories.values()),
-                'bags': req.bags,
-                'weight_kg': req.weight_kg,
-                'collection_area': collection_area,
-                'bot': req.bot_id.label if req.bot_id else None,
-                # Where the robot actually was during the drive, to compare with the collection area.
-                'detections': [
-                    {
-                        'latitude': e.latitude,
-                        'longitude': e.longitude,
-                        'trash_count': e.trash_count,
-                        'timestamp': e.timestamp,
-                    }
-                    for e in events
-                    if e.latitude is not None and e.longitude is not None
-                ],
-            })
-        return Response(results)
-
     def destroy(self, request, *args, **kwargs):
         req = self.get_object()
         DeploymentSchedule.objects.filter(request_id=req.request_id).delete()
@@ -1700,9 +1668,29 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
                 {'error': f'A request can be resent after {Request.RESEND_AFTER_DAYS} days without a decision. You can resend this one on {when}.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # The date first asked for has likely passed or come too close while it waited, so the
+        # requester chooses the preferred date and time again, at least a week ahead like a new request.
+        try:
+            new_date = parse_date(str(request.data.get('preferred_date') or '').strip())
+        except ValueError:  # well formed but not a real day, e.g. 2026-02-30
+            new_date = None
+        new_time = str(request.data.get('preferred_time') or '').strip()
+        earliest = timezone.localtime(now, APP_TIMEZONE).date() + timedelta(days=Request.MIN_NOTICE_DAYS)
+        if new_date is None:
+            return Response({'preferred_date': ['Choose a new preferred date for the cleanup.']}, status=status.HTTP_400_BAD_REQUEST)
+        if new_date < earliest:
+            return Response(
+                {'preferred_date': [f'Choose a date at least {Request.MIN_NOTICE_DAYS} days from today ({earliest:%b %d, %Y} or later).']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', new_time):
+            return Response({'preferred_time': ['Choose a new preferred time for the cleanup.']}, status=status.HTTP_400_BAD_REQUEST)
+        old_when = ' '.join(filter(None, [req.preferred_date, req.preferred_time])) or 'none'
         waiting_on = 'City Admin' if req.status == 'pending_mayor_approval' else 'CENRO'
         req.resent_at = now
-        req.save(update_fields=['resent_at'])
+        req.preferred_date = new_date.isoformat()
+        req.preferred_time = new_time
+        req.save(update_fields=['resent_at', 'preferred_date', 'preferred_time'])
         actor, role = actor_of(request, 'Requester')
         StatusHistory.objects.create(
             request=req,
@@ -1711,7 +1699,10 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
             actor=actor,
             role=role,
             state='current',
-            details=f'No decision after {Request.RESEND_AFTER_DAYS} days, so it was sent to the {waiting_on} again.',
+            details=(
+                f'No decision after {Request.RESEND_AFTER_DAYS} days, so it was sent to the {waiting_on} again. '
+                f'New preferred date: {req.preferred_date} {req.preferred_time} (was {old_when}).'
+            ),
         )
         if req.status == 'pending_mayor_approval':
             notify_city_admins(req, 'A request was resent for your approval')
@@ -1758,11 +1749,42 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
             if problem:
                 return Response({'error': f'{other.request_id} {problem}.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # One cleanup covers them all, so it gets one date, from the dates they asked for.
+        choices = merged_date_choices([primary, *others])
+        chosen = str(request.data.get('preferred_date') or '').strip()
+        if len(choices) > 1:
+            if chosen not in choices:
+                return Response(
+                    {'preferred_date': [f'Choose the cleanup date from the dates in between: {", ".join(choices)}.']},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif choices and chosen and chosen != choices[0]:
+            return Response(
+                {'preferred_date': [f'With these requests the cleanup date is {choices[0]}.']},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        else:
+            chosen = choices[0] if choices else ''
+
         reason = (request.data.get('reason') or '').strip()
         actor, role = actor_of(request, 'Admin')
         now = timezone.now()
         others.sort(key=lambda other: other.request_id)
+        old_when = ' '.join(filter(None, [primary.preferred_date, primary.preferred_time])) or 'none'
+        date_note = ''
+        if chosen:
+            # The time asked for on that date: the main request's own if it is one of them.
+            asked = next(r for r in [primary, *others] if (r.preferred_date or '').strip() == chosen)
+            new_time = asked.preferred_time or primary.preferred_time
+            if (chosen, new_time) != (primary.preferred_date, primary.preferred_time):
+                date_note = f' Cleanup date set to {chosen} {new_time} (was {old_when}), from {asked.request_id}.'
+                booked = DeploymentSchedule.objects.filter(request_id=primary.request_id).exclude(day=chosen).first()
+                if booked:
+                    date_note += f' Its deployment schedule is still on {booked.day}; reschedule it if needed.'
+                primary.preferred_date, primary.preferred_time = chosen, new_time
         with transaction.atomic():
+            if date_note:
+                primary.save(update_fields=['preferred_date', 'preferred_time'])
             for other in others:
                 # The cleanup happens under the main request, so a separate one isn't run.
                 removed, _ = DeploymentSchedule.objects.filter(request_id=other.request_id).delete()
@@ -1783,7 +1805,7 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
             StatusHistory.objects.create(
                 request=primary, label='Requests Merged by CENRO',
                 date=now, actor=actor, role=role, state='current',
-                details=f'Merged into this request: {", ".join(o.request_id for o in others)}.'
+                details=f'Merged into this request: {", ".join(o.request_id for o in others)}.' + date_note
                 + (f' Reason: {reason}' if reason else ''),
             )
         for other in others:
@@ -1793,6 +1815,7 @@ class RequestViewSet(RoleViewSetMixin, viewsets.ModelViewSet):
                 'Your cleanup request was merged',
                 f'CENRO merged your request {other.request_id} into {primary.request_id}, so one cleanup covers both. '
                 f'You will still be told about its progress and can see its results from your request.'
+                + (f' The cleanup is planned for {primary.preferred_date}.' if primary.preferred_date else '')
                 + (f' Reason: {reason}' if reason else ''),
             )
         primary = self.get_queryset().get(pk=primary.pk)

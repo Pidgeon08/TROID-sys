@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   MapPin,
@@ -17,12 +18,15 @@ import {
   Bot,
   Users,
   Map as MapIcon,
+  Plus,
+  Clock3,
 } from "lucide-react";
 import api from "../../services/api";
-import { BARANGAYS } from "../../utils/barangayBoundaries";
-import { formatFileSize, formatTime12h } from "../../constants/requests";
+import { BARANGAYS, canonicalBarangay } from "../../utils/barangayBoundaries";
+import { REQUEST_TIME_SLOTS as TIME_SLOTS, formatFileSize, formatTime12h } from "../../constants/requests";
 import LetterDropzone from "../../components/LetterDropzone";
 import AreaPickerModal from "../../components/AreaPickerModal";
+import AddAreaModal from "../../components/AddAreaModal";
 import DocumentPreview from "../../components/DocumentPreview";
 import { base64ToBlob, letterKind } from "../../utils/letters";
 import { LIVE, useLiveRefresh } from "../../hooks/useLiveUpdates";
@@ -38,10 +42,6 @@ const CLEANUP_TYPES = [
 ];
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const TIME_SLOTS = [
-  "06:00", "07:00", "08:00", "09:00", "10:00", "11:00", "12:00",
-  "13:00", "14:00", "15:00", "16:00", "17:00", "18:00",
-];
 
 function toDateInput(date) {
   const y = date.getFullYear();
@@ -62,8 +62,11 @@ function getWeekDays(center) {
   });
 }
 // The same form for Barangay/NGO accounts and for CENRO (forCenro), which also picks the barangay.
-function RequestForm({ currentUser, forCenro = false }) {
+// Opened as a dialog over the Requests page when `onClose` is given: `onSubmitted` runs once the
+// request is sent.
+function RequestForm({ currentUser, forCenro = false, onClose, onSubmitted }) {
   const navigate = useNavigate();
+  const isModal = Boolean(onClose);
   const barangayName = currentUser?.name || (forCenro ? "CENRO" : "Barangay");
   const barangayLocation = currentUser?.location || "";
   const requestsPath = forCenro ? "/admin/requests" : "/barangay/requests";
@@ -81,6 +84,12 @@ function RequestForm({ currentUser, forCenro = false }) {
   const [collectionAreasLoading, setCollectionAreasLoading] = useState(true);
   // The map of the areas that can be chosen, opened from beside the Collection Area field.
   const [areaMapOpen, setAreaMapOpen] = useState(false);
+  // Adding a new area from here: CENRO's is approved and chosen at once; a barangay or NGO
+  // account's goes to CENRO as a request, and is listed (but can't be chosen) until approved.
+  const [addAreaOpen, setAddAreaOpen] = useState(false);
+  const [pendingAreas, setPendingAreas] = useState([]);
+  const [areaNotice, setAreaNotice] = useState("");
+  const ownBarangay = forCenro ? "" : canonicalBarangay(barangayLocation);
   const [photoBase64List, setPhotoBase64List] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showOverview, setShowOverview] = useState(false);
@@ -141,9 +150,15 @@ function RequestForm({ currentUser, forCenro = false }) {
 
   useEffect(() => {
     let cancelled = false;
-    // CENRO can request for any barangay; a barangay account only for its own.
-    api.collectionAreas(forCenro ? { status: "approved" } : { barangay: barangayLocation, status: "approved" })
-      .then((data) => { if (!cancelled) setCollectionAreas(data || []); })
+    // CENRO can request for any barangay; a barangay account only for its own, whose areas still
+    // awaiting CENRO's approval are listed too.
+    api.collectionAreas(forCenro ? { status: "approved" } : { barangay: barangayLocation })
+      .then((data) => {
+        if (cancelled) return;
+        const list = data || [];
+        setCollectionAreas(list.filter((a) => a.status === "approved"));
+        setPendingAreas(list.filter((a) => a.status === "pending"));
+      })
       .catch((err) => console.error("Failed to load collection areas:", err))
       .finally(() => { if (!cancelled) setCollectionAreasLoading(false); });
     return () => { cancelled = true; };
@@ -217,8 +232,26 @@ function RequestForm({ currentUser, forCenro = false }) {
       ? [...new Set(collectionAreas.map((a) => a.barangay).filter(Boolean))].sort()
       : BARANGAYS;
   const requestBarangay = forCenro ? formData.barangay : barangayLocation;
-  const areaOptions = forCenro ? collectionAreas.filter((a) => a.barangay === formData.barangay) : collectionAreas;
+  const officialOptions = forCenro ? collectionAreas.filter((a) => a.barangay === formData.barangay) : collectionAreas;
+  // A barangay or NGO's own areas CENRO hasn't approved yet: unofficial, but they can be chosen,
+  // and CENRO approving the request makes the area official.
+  const unofficialOptions = forCenro ? [] : pendingAreas;
+  const areaOptions = [...officialOptions, ...unofficialOptions];
+  const noAreas = forCenro ? collectionAreas.length === 0 : areaOptions.length === 0;
   const selectedCollectionArea = areaOptions.find((a) => String(a.id) === String(formData.collectionAreaId));
+  const selectedUnofficial = selectedCollectionArea?.status === "pending";
+
+  const handleAreaCreated = (area) => {
+    const official = area.status === "approved";
+    if (official) setCollectionAreas((prev) => [area, ...prev]);
+    else setPendingAreas((prev) => [area, ...prev]);
+    setFormData((prev) => ({ ...prev, collectionAreaId: String(area.id), ...(forCenro ? { barangay: area.barangay } : {}) }));
+    setAreaNotice(
+      official
+        ? `${area.name} was added and chosen for this request.`
+        : `${area.name} was added as an unofficial area and chosen for this request. It becomes official when CENRO approves the request.`
+    );
+  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -229,6 +262,10 @@ function RequestForm({ currentUser, forCenro = false }) {
     }
     if (!letterFile) {
       alert("Please attach the letter of request (PDF or Word).");
+      return;
+    }
+    if (photoBase64List.length === 0) {
+      alert("Please upload at least one photo of the area.");
       return;
     }
     setShowOverview(true);
@@ -264,7 +301,8 @@ function RequestForm({ currentUser, forCenro = false }) {
         photos: photosPayload,
       };
       await api.createRequest(payload);
-      navigate(requestsPath);
+      if (isModal) onSubmitted?.();
+      else navigate(requestsPath);
     } catch (err) {
       console.error("Failed to submit request:", err);
       alert("Failed to submit request. Please try again.");
@@ -274,30 +312,47 @@ function RequestForm({ currentUser, forCenro = false }) {
     }
   };
 
-  return (
-    <div className="max-w-[1400px] mx-auto animate-fade-in pb-12">
-      <header className="mb-6 flex items-center justify-between">
-        <div>
-          <h1 className="text-[28px] font-bold text-slate-900 tracking-tight leading-none">
-            {forCenro ? "Send Request" : "Submit Cleanup Request"}
-          </h1>
-          <p className="text-slate-500 text-sm mt-1.5 font-medium">
-            {forCenro
-              ? "Request TROID bot deployment for cleanup operations in a barangay"
-              : "Request TROID bot deployment for cleanup operations in your area"}
-          </p>
-        </div>
-        <button
-          onClick={() => navigate(requestsPath)}
-          className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
-        >
-          <ArrowLeft size={16} />
-          Back to Requests
-        </button>
-      </header>
+  const title = forCenro ? "Send Request" : "Submit Cleanup Request";
+  const subtitle = forCenro
+    ? "Request TROID bot deployment for cleanup operations in a barangay"
+    : "Request TROID bot deployment for cleanup operations in your area";
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-100 shadow-[0_4px_20px_rgba(0,0,0,0.03)] p-6">
+  const content = (
+    <div className={isModal ? "" : "max-w-[1400px] mx-auto animate-fade-in pb-12"}>
+      {isModal ? (
+        <header className="sticky top-0 z-10 -mx-6 mb-5 flex items-start justify-between gap-3 border-b border-slate-100 bg-white px-6 py-4">
+          <div>
+            <h2 id="request-form-title" className="text-lg font-bold text-slate-900">{title}</h2>
+            <p className="text-slate-500 text-xs mt-0.5">{subtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isSubmitting}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
+            aria-label="Close"
+          >
+            <X size={18} />
+          </button>
+        </header>
+      ) : (
+        <header className="mb-6 flex items-center justify-between">
+          <div>
+            <h1 className="text-[28px] font-bold text-slate-900 tracking-tight leading-none">{title}</h1>
+            <p className="text-slate-500 text-sm mt-1.5 font-medium">{subtitle}</p>
+          </div>
+          <button
+            onClick={() => navigate(requestsPath)}
+            className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          >
+            <ArrowLeft size={16} />
+            Back to Requests
+          </button>
+        </header>
+      )}
+
+      <div className={isModal ? "" : "grid grid-cols-1 lg:grid-cols-3 gap-6"}>
+        <div className={isModal ? "" : "lg:col-span-2 bg-white rounded-2xl border border-slate-100 shadow-[0_4px_20px_rgba(0,0,0,0.03)] p-6"}>
           <form onSubmit={handleSubmit} className="space-y-5">
             <fieldset>
               <legend className="block text-xs font-semibold text-slate-500 mb-1.5">Cleanup Type</legend>
@@ -384,8 +439,8 @@ function RequestForm({ currentUser, forCenro = false }) {
                     <option value="">
                       {collectionAreasLoading
                         ? "Loading areas..."
-                        : collectionAreas.length === 0
-                          ? "No approved areas yet"
+                        : noAreas
+                          ? forCenro ? "No approved areas yet" : "No collection areas yet"
                           : forCenro && !formData.barangay
                             ? "Select a barangay first"
                             : isTroid
@@ -394,9 +449,16 @@ function RequestForm({ currentUser, forCenro = false }) {
                                 ? "No approved areas in this barangay"
                                 : "Not in a collection area"}
                     </option>
-                    {areaOptions.map((a) => (
+                    {officialOptions.map((a) => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
+                    {unofficialOptions.length > 0 && (
+                      <optgroup label="Unofficial (official once CENRO approves the request)">
+                        {unofficialOptions.map((a) => (
+                          <option key={a.id} value={a.id}>{a.name} (unofficial)</option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                   <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                 </div>
@@ -410,7 +472,47 @@ function RequestForm({ currentUser, forCenro = false }) {
                   <MapIcon size={16} />
                   <span className="hidden sm:inline">View on map</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setAddAreaOpen(true)}
+                  disabled={!forCenro && !ownBarangay}
+                  title={
+                    !forCenro && !ownBarangay
+                      ? "Your account isn't assigned to a barangay yet. Ask CENRO to set it in User Management."
+                      : forCenro
+                        ? "Draw a new collection area and use it for this request"
+                        : "Draw a new collection area for this request; it's unofficial until CENRO approves the request"
+                  }
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 text-sm font-medium text-[#1b4de4] transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Plus size={16} />
+                  <span className="hidden sm:inline">New area</span>
+                </button>
               </div>
+              {selectedUnofficial && (
+                <p className="mt-1.5 text-[11px] text-amber-700">
+                  {selectedCollectionArea.name} is an unofficial area. It becomes an official collection area when CENRO approves this request.
+                </p>
+              )}
+              {addAreaOpen && (
+                <AddAreaModal
+                  forCenro={forCenro}
+                  barangay={forCenro ? formData.barangay : ownBarangay}
+                  areas={[...collectionAreas, ...unofficialOptions]}
+                  currentUser={currentUser}
+                  onCreated={handleAreaCreated}
+                  onClose={() => setAddAreaOpen(false)}
+                />
+              )}
+              {areaNotice && (
+                <p className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-blue-100 bg-blue-50 px-2.5 py-2 text-[11px] text-blue-800" role="status">
+                  <Clock3 size={13} className="mt-px shrink-0" />
+                  <span className="min-w-0 flex-1">{areaNotice}</span>
+                  <button type="button" onClick={() => setAreaNotice("")} className="shrink-0 text-blue-500 hover:text-blue-700" aria-label="Dismiss">
+                    <X size={13} />
+                  </button>
+                </p>
+              )}
               {areaMapOpen && (
                 <AreaPickerModal
                   areas={areaOptions}
@@ -425,11 +527,20 @@ function RequestForm({ currentUser, forCenro = false }) {
                   If the cleanup is in a collection area, choose it so its trash counts toward that area&apos;s priority and hotspots.
                 </p>
               )}
-              {isTroid && !collectionAreasLoading && collectionAreas.length === 0 && (
+              {isTroid && !collectionAreasLoading && noAreas && (
                 <p className="text-[11px] text-amber-600 mt-1.5">
-                  {forCenro ? "There are no approved collection areas yet." : "You don't have any approved collection areas yet."}{" "}
+                  {forCenro ? "There are no approved collection areas yet." : "You don't have any collection areas yet."}{" "}
+                  <button
+                    type="button"
+                    onClick={() => setAddAreaOpen(true)}
+                    disabled={!forCenro && !ownBarangay}
+                    className="underline font-medium disabled:no-underline disabled:opacity-60"
+                  >
+                    Add one now
+                  </button>{" "}
+                  or{" "}
                   <button type="button" onClick={() => navigate(areasPath)} className="underline font-medium">
-                    {forCenro ? "Add one first" : "Draw one first"}
+                    manage them on the Collection Areas page
                   </button>.
                 </p>
               )}
@@ -534,10 +645,16 @@ function RequestForm({ currentUser, forCenro = false }) {
             <div>
               <p className="block text-xs font-semibold text-slate-500 mb-1.5">Letter of Request</p>
               <LetterDropzone value={letterFile} onChange={setLetterFile} />
+              {/* The uploaded letter itself, shown as soon as it's attached. */}
+              {letterBlob && (
+                <div className="mt-3">
+                  <DocumentPreview blob={letterBlob} kind={letterFileKind} title={letterFile.name} className="h-[520px]" />
+                </div>
+              )}
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-500 mb-1.5">Photo of Area (Optional)</label>
+              <label className="block text-xs font-semibold text-slate-500 mb-1.5">Photo of Area</label>
               <div className="flex flex-col gap-3">
                 <label className="cursor-pointer inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white py-2.5 px-3 text-sm text-slate-600 hover:bg-slate-50 w-fit">
                   <Camera size={16} />
@@ -552,10 +669,17 @@ function RequestForm({ currentUser, forCenro = false }) {
                 </label>
                 {photoBase64List.length > 0 && (
                   <div className="grid grid-cols-3 gap-2.5">
-                    {photoBase64List.slice(0, 3).map((photo) => (
+                    {photoBase64List.slice(0, 3).map((photo, idx) => (
                       <div key={photo.id} className="aspect-square rounded-lg overflow-hidden border border-slate-200 relative group">
                         <img src={photo.src} alt={photo.label} className="w-full h-full object-cover" />
+                        {idx === 2 && photoBase64List.length > 3 && (
+                          <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 text-sm font-semibold text-white">
+                            +{photoBase64List.length - 3} more
+                          </span>
+                        )}
                         <button
+                          type="button"
+                          aria-label={`Remove ${photo.label}`}
                           onClick={() => {
                             setPhotoBase64List((prev) => prev.filter((p) => p.id !== photo.id));
                           }}
@@ -568,14 +692,14 @@ function RequestForm({ currentUser, forCenro = false }) {
                   </div>
                 )}
                 {photoBase64List.length === 0 && (
-                  <p className="text-xs text-slate-400">No photos uploaded yet.</p>
+                  <p className="text-xs text-slate-400">At least one photo is required, so CENRO can see the area before approving.</p>
                 )}
               </div>
             </div>
 
             <button
               type="submit"
-              disabled={isSubmitting || (isTroid && !collectionAreasLoading && collectionAreas.length === 0)}
+              disabled={isSubmitting || (isTroid && !collectionAreasLoading && noAreas)}
               className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#1b4de4] py-3 px-4 text-sm font-medium text-white hover:bg-[#153eb8] transition-colors disabled:opacity-50"
             >
               <Send size={16} />
@@ -584,6 +708,7 @@ function RequestForm({ currentUser, forCenro = false }) {
           </form>
         </div>
 
+        {!isModal && (
         <div className="space-y-6">
           <div className="bg-white rounded-2xl border border-slate-100 shadow-[0_4px_20px_rgba(0,0,0,0.03)] p-5">
             <h2 className="text-[17px] font-bold text-slate-900 mb-4 flex items-center gap-2">
@@ -617,6 +742,7 @@ function RequestForm({ currentUser, forCenro = false }) {
           </div>
 
         </div>
+        )}
       </div>
 
       {showOverview && (
@@ -639,7 +765,10 @@ function RequestForm({ currentUser, forCenro = false }) {
               {isTroid && (
                 <div className="flex items-center justify-between py-2 text-sm border-b border-slate-50">
                   <span className="text-slate-500">Collection Area</span>
-                  <span className="font-medium text-slate-800 text-right">{selectedCollectionArea?.name || '—'}</span>
+                  <span className="font-medium text-slate-800 text-right">
+                    {selectedCollectionArea?.name || '—'}
+                    {selectedUnofficial && <span className="block text-[11px] font-normal text-amber-700">Unofficial: official once CENRO approves</span>}
+                  </span>
                 </div>
               )}
               <div className="flex items-center justify-between py-2 text-sm border-b border-slate-50">
@@ -940,6 +1069,23 @@ function RequestForm({ currentUser, forCenro = false }) {
         </div>
       )}
     </div>
+  );
+
+  if (!isModal) return content;
+  // Over the Requests page. Only the close button or Cancel closes it, so nothing typed is lost to
+  // a stray click or Escape (which the area dialogs on top of it use).
+  return createPortal(
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/60 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="request-form-title"
+        className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-100 bg-white px-6 pb-6 shadow-2xl"
+      >
+        {content}
+      </div>
+    </div>,
+    document.body
   );
 }
 

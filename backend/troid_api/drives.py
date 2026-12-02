@@ -4,8 +4,8 @@ import re
 from .models import DeploymentSchedule, Request
 
 # The TROID classes: what the robot sorts trash into, and the trash report's categories
-# (TROID_CLASSES in frontend/src/constants/trashReport.js). Reports, the Post-Cleanup Comparison
-# and the robot's counts all use these, so the robot's read can be checked against the report.
+# (TROID_CLASSES in frontend/src/constants/trashReport.js). Reports and the robot's counts both
+# use these, so the robot's read can be checked against the report.
 TROID_CLASSES = ['Plastic', 'Metal', 'Glass', 'Paper/Cardboard', 'Organic/Biodegradable', 'Other']
 OTHER = 'Other'
 

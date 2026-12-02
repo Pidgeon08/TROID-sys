@@ -285,6 +285,9 @@ class Request(models.Model):
     # requester may send it again, which reminds whoever it's waiting on.
     AWAITING_DECISION = ('pending_mayor_approval', 'pending_admin_approval')
     RESEND_AFTER_DAYS = 20
+    # A cleanup's preferred date must be at least this many days ahead (the request form's rule,
+    # and the server's when a request is resent with a new date).
+    MIN_NOTICE_DAYS = 7
 
     def resend_available_at(self):
         """When the requester may resend it, or None if it isn't waiting on a decision."""
